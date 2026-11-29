@@ -311,6 +311,7 @@ Lisans `.env`'deki `SPARTASK_INSTALLATION_KEY`'e bağlıdır. `.env` kaybolursa 
 | `install.sh`, `install.ps1` | Tek komutla kurulum (Linux, Windows) |
 | `spartaskctl` | Kurulum ve işletim aracı (`install`, `update`, `backup`, `restore`, `status`, `logs`, `config`, `license`) |
 | `compose.yml` | SparTask'ın servisleri: Caddy (HTTPS), PostgreSQL, NATS, `migrate`, API ve web arayüzü, worker, scheduler |
+| `compose.customer-db.yml` | İsteğe bağlı (yalnız SaaS): canlı demo ve yönetilen firma veritabanları için ayrı ağda ayrı PostgreSQL (`customer-db`). `COMPOSE_FILE`'a eklenerek açılır; ayarlar `.env.example`'da "Canlı demo" bölümünde. `spartaskctl backup` bu sunucuyu yedeklemez. |
 | `caddy/Caddyfile` | HTTPS ve yönlendirme ayarı |
 | `.env.example` | Ayar şablonu ve her ayarın açıklaması |
 

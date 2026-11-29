@@ -1,0 +1,59 @@
+# Managed customer databases on a PostgreSQL server of their own: every guest company of the live
+# demo (and, with SPARTASK_MANAGED_DB_ON_SIGNUP=true, every new company) gets a database and a role
+# here. Enable it by adding this file to COMPOSE_FILE in .env, e.g.
+#   COMPOSE_FILE=compose.yml:compose.customer-db.yml
+# then run `spartaskctl config` and `spartaskctl update`.
+#
+# The server sits on its own network (customer); only the app containers join it, so company
+# databases never see the platform database or NATS. Companies reach it through the egress grant
+# in SPARTASK_EGRESS_PRIVATE_GRANTS (.env.example, "Canlı demo").
+#
+# `spartaskctl backup` does not include this server: guest databases are throwaway. Back it up
+# separately before turning on SPARTASK_MANAGED_DB_ON_SIGNUP for real companies.
+
+services:
+  customer-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    environment:
+      # The administrator owns the server (superuser), so SparTask can close the maintenance
+      # databases (postgres, template1) to company roles.
+      POSTGRES_USER: ${CUSTOMER_DB_ADMIN_USER:-spartask_customers}
+      POSTGRES_PASSWORD: ${CUSTOMER_DB_PASSWORD:?CUSTOMER_DB_PASSWORD must be set in .env (spartaskctl config generates it)}
+      POSTGRES_DB: ${CUSTOMER_DB_ADMIN_DB:-spartask_customers}
+    volumes:
+      - ./data/customer-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    mem_limit: ${CUSTOMER_DB_MEM_LIMIT:-1g}
+    cpus: ${CUSTOMER_DB_CPUS:-1.0}
+    shm_size: 128mb
+    networks: [customer]
+
+  api:
+    environment:
+      SPARTASK_MANAGED_DB_URL: postgres://${CUSTOMER_DB_ADMIN_USER:-spartask_customers}:${CUSTOMER_DB_PASSWORD}@customer-db:5432/${CUSTOMER_DB_ADMIN_DB:-spartask_customers}?sslmode=disable
+    networks: [spartask, customer]
+    depends_on:
+      customer-db:
+        condition: service_healthy
+
+  worker:
+    networks: [spartask, customer]
+
+  scheduler:
+    networks: [spartask, customer]
+
+networks:
+  customer:
+    ipam:
+      config:
+        - subnet: ${CUSTOMER_DB_SUBNET:-172.30.13.0/24}
