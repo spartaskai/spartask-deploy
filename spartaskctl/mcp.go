@@ -48,8 +48,8 @@ func (c *installedConfig) planMCP(s stack) {
 	checkMCPURL(result, "MCP_RESOURCE_URL", env.Get("MCP_RESOURCE_URL"), "/mcp")
 	checkMCPURL(result, "MCP_JWT_ISSUER", env.Get("MCP_JWT_ISSUER"), "")
 	if raw := env.Get("MCP_TOKEN_MAX_TTL"); raw != "" {
-		if ttl, err := time.ParseDuration(raw); err != nil || ttl < time.Minute || ttl > 7*24*time.Hour {
-			result.Invalid = append(result.Invalid, "MCP_TOKEN_MAX_TTL: 1m ile 168h arasında bir süre olmalı (ör. 24h)")
+		if ttl, err := time.ParseDuration(raw); err != nil || ttl < time.Minute {
+			result.Invalid = append(result.Invalid, "MCP_TOKEN_MAX_TTL: en az 1m olan geçerli bir süre olmalı (ör. 24h, 720h) ya da sınırsız için boş bırakılmalı")
 		}
 	}
 	plan := c.planMCPKeys(s, issuance)

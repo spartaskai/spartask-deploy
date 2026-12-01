@@ -85,6 +85,8 @@ func TestMCPConfigBlocksWhatTheAPIRefuses(t *testing.T) {
 			"MCP_ENABLED=true\nMCP_RESOURCE_URL=https://spartask.ai/api/mcp", 1), "yolu /mcp olmalı"},
 		"plain http issuer": {strings.Replace(mcpEnv("true", "false"), "MCP_ENABLED=true",
 			"MCP_ENABLED=true\nMCP_JWT_ISSUER=http://spartask.ai", 1), "https://"},
+		"too short max ttl": {strings.Replace(mcpEnv("true", "true"), "MCP_ENABLED=true",
+			"MCP_ENABLED=true\nMCP_TOKEN_MAX_TTL=30s", 1), "MCP_TOKEN_MAX_TTL"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
