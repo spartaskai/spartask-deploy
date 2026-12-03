@@ -6,7 +6,6 @@ backups/
 certs/
 .secrets/
 compose.meeting.generated.yml
-mobile/*.apk
 
 # Build output
 /spartaskctl/spartaskctl

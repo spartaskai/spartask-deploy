@@ -35,7 +35,6 @@ x-app-environment: &app-environment
   MCP_JWT_PRIVATE_KEY_FILE: /run/mcp-signing/private.pem
   # Used when MCP_JWT_PUBLIC_KEY is empty; spartaskctl config creates the pair in .secrets/mcp.
   MCP_JWT_PUBLIC_KEY_FILE: /run/mcp-signing/public.pem
-  MOBILE_APK_PATH: /app/mobile/spartask.apk
 
 services:
   caddy:
@@ -119,7 +118,6 @@ services:
     volumes:
       - ./data/storage:/app/storage
       - ./data/downloads:/downloads
-      - ./mobile:/app/mobile:ro
       - ./.secrets/mcp:/run/mcp-signing:ro
     depends_on:
       migrate:

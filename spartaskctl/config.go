@@ -111,6 +111,7 @@ func checkInstalledConfig(s stack) (*installedConfig, error) {
 // checkConfigEnv also accepts an in-memory setup draft. The wizard never writes partial input.
 func checkConfigEnv(s stack, env *envFile) (*installedConfig, error) {
 	retiredKeys := retireServerSpeech(env)
+	retiredMobileKeys := retireMobileAPK(env)
 	rules, err := readRules(s.path(".env.example"))
 	if err != nil {
 		return nil, err
@@ -128,6 +129,10 @@ func checkConfigEnv(s stack, env *envFile) (*installedConfig, error) {
 	if len(retiredKeys) > 0 {
 		cfg.envResult.Derived = true
 		cfg.envResult.Notes = append(cfg.envResult.Notes, "Kaldırılan sunucu speech ayarları: "+strings.Join(retiredKeys, ", "))
+	}
+	if len(retiredMobileKeys) > 0 {
+		cfg.envResult.Derived = true
+		cfg.envResult.Notes = append(cfg.envResult.Notes, "Kaldırılan APK dağıtım ayarları (mağaza bağlantıları kullanılıyor): "+strings.Join(retiredMobileKeys, ", "))
 	}
 
 	if legacyExternal {

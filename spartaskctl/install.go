@@ -440,7 +440,7 @@ func prepareDirectories(s stack, o installOptions) error {
 	dirs := map[string]os.FileMode{
 		"data": 0o700, filepath.Join("data", "postgres"): 0o700, filepath.Join("data", "storage"): 0o755,
 		filepath.Join("data", "downloads"): 0o755, filepath.Join("data", "nats"): 0o700,
-		"mobile": 0o755, "certs": 0o700, "backups": 0o700, ".secrets": 0o700, filepath.Join(".secrets", "mcp"): 0o700,
+		"certs": 0o700, "backups": 0o700, ".secrets": 0o700, filepath.Join(".secrets", "mcp"): 0o700,
 	}
 	if o.marketplace {
 		dirs[filepath.Join("data", "marketplace-postgres")] = 0o700
