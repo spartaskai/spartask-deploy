@@ -1,0 +1,52 @@
+# Optional overlay enabling end-to-end scenario testing (`test_company_module_scenarios`) for
+# MCP-authored custom company modules (`co-*`).
+#
+# Security & isolation:
+# - `proctest-db` runs on its own `internal: true` network (`proctest`) with NO route to
+#   production `db`, `nats`, `caddy`, or the internet, and publishes no host ports.
+# - `api` connects ONLY as the non-superuser role `proctest_runner` (NOSUPERUSER, CREATEDB);
+#   the bootstrap `postgres` superuser role is disabled for login during initialization.
+# - Each scenario invocation runs in an isolated `/app/bin/proctest -company-stdin` child process
+#   using a unique disposable `co_<rand>_proctest` database on RAM-backed tmpfs.
+#
+# To opt in:
+#   1. Set a strong random `PROCTEST_DB_PASSWORD` in `.env`.
+#   2. Append this file to `COMPOSE_FILE` in `.env`:
+#        COMPOSE_FILE=compose.yml:compose.proctest.yml
+#   3. Run `docker compose up -d` (or `spartaskctl restart`).
+
+services:
+  proctest-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PROCTEST_DB_PASSWORD:?PROCTEST_DB_PASSWORD must be set in .env when compose.proctest.yml is enabled}
+      POSTGRES_DB: postgres
+      PROCTEST_DB_PASSWORD: ${PROCTEST_DB_PASSWORD:?PROCTEST_DB_PASSWORD must be set in .env when compose.proctest.yml is enabled}
+    volumes:
+      - ./proctest/init-role.sh:/docker-entrypoint-initdb.d/01-init-role.sh:ro
+    tmpfs:
+      - /var/lib/postgresql/data:size=512m
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U proctest_runner -d spartask_proctest"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [proctest]
+
+  api:
+    environment:
+      PROCTEST_DATABASE_URL: postgres://proctest_runner:${PROCTEST_DB_PASSWORD:?PROCTEST_DB_PASSWORD must be set in .env when compose.proctest.yml is enabled}@proctest-db:5432/spartask_proctest?sslmode=disable
+    depends_on:
+      proctest-db:
+        condition: service_healthy
+    networks: [spartask, proctest]
+
+networks:
+  proctest:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${PROCTEST_SUBNET:-172.30.14.0/24}
