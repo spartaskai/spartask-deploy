@@ -312,6 +312,7 @@ Lisans `.env`'deki `SPARTASK_INSTALLATION_KEY`'e bağlıdır. `.env` kaybolursa 
 | `spartaskctl` | Kurulum ve işletim aracı (`install`, `update`, `backup`, `restore`, `status`, `logs`, `config`, `license`) |
 | `compose.yml` | SparTask'ın servisleri: Caddy (HTTPS), PostgreSQL, NATS, `migrate`, API ve web arayüzü, worker, scheduler |
 | `compose.customer-db.yml` | İsteğe bağlı (yalnız SaaS): canlı demo ve yönetilen firma veritabanları için ayrı ağda ayrı PostgreSQL (`customer-db`). `COMPOSE_FILE`'a eklenerek açılır; ayarlar `.env.example`'da "Canlı demo" bölümünde. `spartaskctl backup` bu sunucuyu yedeklemez. |
+| `compose.platform-access.yml` | İsteğe bağlı (yalnız marketplace'i de çalıştıran platform sunucusu): domain Cloudflare proxy'si arkasında değilken, izin verilen firmanın süreçlerinin (ör. paket inceleme süreci) aynı sunucudaki marketplace'e ulaşması. Caddy ile uygulama kapsayıcıları ayrı bir iç ağı paylaşır; `SPARTASK_EGRESS_DENY_CIDRS` değişmez, erişim yalnızca `SPARTASK_EGRESS_PRIVATE_GRANTS`'taki izinle açılır. Adımlar dosyanın başında. |
 | `caddy/Caddyfile` | HTTPS ve yönlendirme ayarı |
 | `.env.example` | Ayar şablonu ve her ayarın açıklaması |
 

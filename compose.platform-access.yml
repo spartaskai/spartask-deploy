@@ -1,0 +1,48 @@
+# Optional overlay, platform server only (the server that also runs compose.marketplace.yml): lets
+# the processes of named companies call the marketplace on this server when its domain resolves
+# directly to the server (no Cloudflare proxy). Example: the platform company's package review
+# process, which sends the reviewer's decision to the marketplace.
+#
+# Why it is needed: company connections obey the outbound network policy. On a server whose domain
+# is not behind Cloudflare, MARKETPLACE_DOMAIN resolves to the server's own public IP, which
+# SPARTASK_EGRESS_DENY_CIDRS denies (or which hairpins through Docker's NAT). The deny list stays as
+# it is; instead Caddy and the app containers share a small internal network, Caddy has a fixed
+# address there, and the app containers resolve MARKETPLACE_DOMAIN to that address.
+#
+# Nothing opens by itself: the address is a private one, so a company reaches it only through an
+# explicit grant in SPARTASK_EGRESS_PRIVATE_GRANTS for that company, host and port. The network is
+# not one of SPARTASK_PLATFORM_CIDRS and carries no other service (no database, NATS or marketplace
+# backend); it is internal (no route to the internet). Caddy trusts the client IP header from
+# private addresses (CADDY_TRUSTED_PROXIES=private_ranges), so grant it only to your own company.
+#
+# To opt in:
+#   1. Append this file to COMPOSE_FILE in .env (after compose.marketplace.yml), e.g.
+#        COMPOSE_FILE=compose.yml:compose.marketplace.yml:compose.platform-access.yml
+#   2. Add a grant for your platform company to SPARTASK_EGRESS_PRIVATE_GRANTS (keep existing ones):
+#        {"tenant":"tenant_<company>","host":"<MARKETPLACE_DOMAIN>","port":443,"cidrs":["172.30.15.10/32"]}
+#   3. Run `docker compose up -d` (or `spartaskctl restart`).
+# PLATFORM_ACCESS_SUBNET and PLATFORM_ACCESS_CADDY_IP (.env) change the defaults below; the grant's
+# CIDR must then name the new Caddy address.
+
+x-platform-access-app: &platform-access-app
+  networks: [spartask, platform-access]
+  extra_hosts:
+    - "${MARKETPLACE_DOMAIN:?MARKETPLACE_DOMAIN must be set in .env when compose.platform-access.yml is enabled}:${PLATFORM_ACCESS_CADDY_IP:-172.30.15.10}"
+
+services:
+  caddy:
+    networks:
+      spartask: {}
+      platform-access:
+        ipv4_address: ${PLATFORM_ACCESS_CADDY_IP:-172.30.15.10}
+
+  api: *platform-access-app
+  worker: *platform-access-app
+  scheduler: *platform-access-app
+
+networks:
+  platform-access:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${PLATFORM_ACCESS_SUBNET:-172.30.15.0/24}
