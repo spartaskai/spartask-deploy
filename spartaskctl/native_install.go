@@ -1,0 +1,882 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/mail"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const nativeUsage = `usage:
+  spartaskctl [-dir DIR] native install [options]   install SparTask natively as a Windows service
+  spartaskctl [-dir DIR] native upgrade [options]   backup, update binaries/config, migrate and start
+  spartaskctl [-dir DIR] native uninstall [-purge]  stop and remove the Windows service, task and firewall rule
+  spartaskctl [-dir DIR] native start|stop|restart  control the SparTask Windows service
+  spartaskctl [-dir DIR] native run                 run the supervisor in the foreground (diagnostics)
+  spartaskctl [-dir DIR] native service             Windows Service Control Manager entrypoint`
+
+type nativeInstallOptions struct {
+	mode          string // server or local
+	programDir    string
+	version       string
+	activation    string
+	licenseServer string
+	domain        string
+	port          int
+	tls           string // acme, files, internal (server mode)
+	certFile      string
+	keyFile       string
+	companyID     string
+	admin         adminAccount
+	backupJob     bool
+	assumeYes     bool
+}
+
+func runNative(ctx context.Context, s stack, args []string) error {
+	if len(args) == 0 {
+		return errors.New(nativeUsage)
+	}
+	switch args[0] {
+	case "install":
+		defer disableQuickEdit()()
+		return runNativeInstall(ctx, s, args[1:])
+	case "upgrade":
+		defer disableQuickEdit()()
+		return runNativeUpgrade(ctx, s, args[1:])
+	case "uninstall":
+		return runNativeUninstall(ctx, s, args[1:])
+	case "start":
+		return nativeStart(ctx, s)
+	case "stop":
+		return nativeStop(ctx)
+	case "restart":
+		return nativeRestart(ctx, s)
+	case "run":
+		return superviseNative(ctx, s)
+	case "service":
+		return runWindowsService(s)
+	default:
+		return errors.New(nativeUsage)
+	}
+}
+
+func parseNativeInstallFlags(args []string) (nativeInstallOptions, error) {
+	fs := flag.NewFlagSet("native install", flag.ContinueOnError)
+	var o nativeInstallOptions
+	fs.StringVar(&o.mode, "mode", nativeModeServer, `deployment mode: "server" (domain + HTTPS 80/443) or "local" (localhost HTTP)`)
+	fs.StringVar(&o.programDir, "program-dir", "", "directory holding SparTask binaries and deps (default: spartaskctl's directory)")
+	fs.StringVar(&o.version, "version", "", "SparTask version installed (default: tool version)")
+	fs.StringVar(&o.activation, "activation", "", "activation code from accounts.spartask.ai/onprem")
+	fs.StringVar(&o.licenseServer, "license-server", defaultNativeLicenseServer, "license service address")
+	fs.StringVar(&o.domain, "domain", "", "domain (server mode without -activation)")
+	fs.IntVar(&o.port, "port", defaultNativeLocalAPIPort, "HTTP port for local mode (default: 8080)")
+	fs.StringVar(&o.tls, "tls", tlsACME, `TLS mode for server mode: "acme", "files" or "internal"`)
+	fs.StringVar(&o.certFile, "cert", "", "certificate file (PEM, full chain) when -tls files")
+	fs.StringVar(&o.keyFile, "key", "", "private key file (PEM) when -tls files")
+	fs.StringVar(&o.companyID, "company-id", "", "optional company address id (default: derived from company name)")
+	fs.StringVar(&o.admin.email, "admin-email", "", "administrator e-mail address")
+	fs.StringVar(&o.admin.name, "admin-name", "", "administrator full name")
+	fs.BoolVar(&o.backupJob, "backup-job", true, "install the daily 03:30 Windows Task Scheduler backup job")
+	fs.BoolVar(&o.assumeYes, "y", false, "non-interactive: use flags and SPARTASK_ADMIN_PASSWORD")
+	if err := fs.Parse(args); err != nil {
+		return o, err
+	}
+	o.mode = strings.ToLower(strings.TrimSpace(o.mode))
+	if o.mode != nativeModeServer && o.mode != nativeModeLocal {
+		return o, fmt.Errorf(`-mode must be "server" or "local" (got %q)`, o.mode)
+	}
+	if o.port < 1 || o.port > 65535 {
+		return o, fmt.Errorf("-port must be between 1 and 65535 (got %d)", o.port)
+	}
+	if o.version == "" {
+		o.version = strings.TrimPrefix(defaultVersion, "v")
+	}
+	if o.version == "" {
+		o.version = strings.TrimPrefix(toolVersion, "v")
+	}
+	if o.version == "" || o.version == "dev" {
+		o.version = "1.0.0"
+	}
+	return o, nil
+}
+
+func saveNativeEnv(ctx context.Context, path string, env *envFile) error {
+	if err := env.Save(path); err != nil {
+		return err
+	}
+	if err := restrictNativeSecretACL(ctx, path); err != nil {
+		return fmt.Errorf("restrict permissions on %s: %w", path, err)
+	}
+	return nil
+}
+
+func saveNativeState(ctx context.Context, s stack, state *installState) error {
+	if err := state.save(s); err != nil {
+		return err
+	}
+	if err := restrictNativeSecretACL(ctx, s.path(installStateFile)); err != nil {
+		return fmt.Errorf("restrict permissions on %s: %w", installStateFile, err)
+	}
+	return nil
+}
+
+// restrictNativeSensitiveDirs locks down the root ProgramData\SparTask folder (resetting
+// ownership to Administrators and blocking Users write/read inheritance, with non-inheriting
+// traverse only so install-url.txt can be read) and locks down all sensitive subdirectories.
+func restrictNativeSensitiveDirs(ctx context.Context, dataDir string) error {
+	if err := restrictNativeRootACL(ctx, dataDir); err != nil {
+		return err
+	}
+	for _, sub := range []string{"data", "certs", ".secrets", "backups", "logs"} {
+		dir := filepath.Join(dataDir, sub)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("create %s: %w", dir, err)
+		}
+		if err := restrictNativeDirACL(ctx, dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func runNativeInstall(ctx context.Context, s stack, args []string) error {
+	o, err := parseNativeInstallFlags(args)
+	if err != nil {
+		return err
+	}
+	if o.programDir == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("locate spartaskctl: %w", err)
+		}
+		o.programDir = filepath.Dir(exe)
+	}
+	o.programDir, err = filepath.Abs(o.programDir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return fmt.Errorf("create data directory %s: %w", s.dir, err)
+	}
+	if err := restrictNativeSensitiveDirs(ctx, s.dir); err != nil {
+		return err
+	}
+	p := nativePaths{programDir: o.programDir, dataDir: s.dir}
+	if err := verifyNativeBundle(p, o.mode); err != nil {
+		return err
+	}
+
+	// Continue unfinished installation or refuse already installed directory.
+	if _, err := os.Stat(s.path(".env")); err == nil {
+		if _, stErr := os.Stat(s.path(installStateFile)); errors.Is(stErr, os.ErrNotExist) {
+			return errors.New(".env already exists: SparTask is already installed here (use `spartaskctl native upgrade` to upgrade)")
+		}
+		return continueNativeInstall(ctx, s, p, o)
+	}
+
+	// Prompt / validate inputs.
+	pr := newPrompter(o.assumeYes)
+	if err := validateOrAskNativeOptions(pr, &o); err != nil {
+		return err
+	}
+
+	// Verify base internal ports (and 80/443 in server mode; local port is checked after activation
+	// too in case the registered localhost URL specifies a different port).
+	if err := checkNativeBasePorts(o.mode); err != nil {
+		return err
+	}
+	if o.mode == nativeModeLocal && o.activation == "" {
+		if err := checkPortFree(fmt.Sprintf("127.0.0.1:%d", o.port)); err != nil {
+			return fmt.Errorf("selected SparTask port %d is in use (choose another port): %w", o.port, err)
+		}
+	}
+
+	// Build .env from template with generated secrets.
+	env, err := buildNativeEnv(p, o)
+	if err != nil {
+		return err
+	}
+	for _, dir := range []string{p.logsDir(), p.certsDir(), p.storageDir(), p.downloadsDir(), p.natsDataDir(), filepath.Join(s.dir, "backups")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("create %s: %w", dir, err)
+		}
+	}
+	if o.mode == nativeModeServer && o.tls == tlsFiles {
+		if err := copyNativeCertificates(s, o.certFile, o.keyFile); err != nil {
+			return err
+		}
+	}
+
+	state := newInstallState(installOptions{
+		activation:    o.activation,
+		licenseServer: o.licenseServer,
+		companyID:     o.companyID,
+		admin:         o.admin,
+		backupCron:    o.backupJob,
+	})
+	if err := saveNativeState(ctx, s, state); err != nil {
+		return err
+	}
+	if err := saveNativeEnv(ctx, s.path(".env"), env); err != nil {
+		return err
+	}
+	fmt.Printf("Configuration written to %s\n", s.path(".env"))
+
+	return completeNativeInstall(ctx, s, p, pr, env, state, o.admin.password)
+}
+
+func continueNativeInstall(ctx context.Context, s stack, p nativePaths, o nativeInstallOptions) error {
+	state, err := readInstallState(s)
+	if err != nil {
+		return err
+	}
+	env, err := loadInstalledEnv(s)
+	if err != nil {
+		return err
+	}
+	if state.Activation != nil && o.activation != "" {
+		state.Activation.Code = o.activation
+	}
+	if o.certFile != "" && o.keyFile != "" {
+		if err := copyNativeCertificates(s, o.certFile, o.keyFile); err != nil {
+			return err
+		}
+	}
+	pr := newPrompter(o.assumeYes)
+	password := os.Getenv(adminPasswordVariable)
+	return completeNativeInstall(ctx, s, p, pr, env, state, password)
+}
+
+func completeNativeInstall(ctx context.Context, s stack, p nativePaths, pr *prompter, env *envFile, state *installState, password string) error {
+	again := func(err error) error {
+		return fmt.Errorf("%w\nConfiguration is saved in %s. After fixing the cause, run the installer again to continue", err, s.dir)
+	}
+	// 1. Exchange activation code (if any) using local spartask-admin.exe.
+	if state.Activation != nil {
+		company, err := nativeActivate(ctx, p, env, *state.Activation)
+		if err != nil {
+			return again(err)
+		}
+		if err := saveNativeEnv(ctx, s.path(".env"), env); err != nil {
+			return err
+		}
+		state.Activation, state.Company = nil, company
+		if err := saveNativeState(ctx, s, state); err != nil {
+			return err
+		}
+	}
+
+	svcState, svcStateErr := winServiceState(ctx)
+	if svcStateErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: check existing Windows service state: %v\n", svcStateErr)
+	}
+	serviceAlreadyRunning := svcState == "RUNNING"
+
+	// Verify the final local HTTP port now that activation may have updated SPARTASK_API_PORT.
+	// Skip when retrying after our own SparTask service already started and holds the port.
+	if nativeMode(env) == nativeModeLocal && !serviceAlreadyRunning {
+		apiPort := nativeAPIPort(env)
+		if err := checkPortFree(fmt.Sprintf("127.0.0.1:%d", apiPort)); err != nil {
+			return again(fmt.Errorf("registered SparTask port %d is already in use: %w", apiPort, err))
+		}
+	}
+
+	// Verify server-mode certificates after activation resolved the domain.
+	if nativeMode(env) == nativeModeServer && tlsMode(env) == tlsFiles {
+		if err := checkCertificate(s, servedNames(env), time.Now()); err != nil {
+			return again(err)
+		}
+	}
+
+	// 2. Register and start the Windows Service. The service runs as LocalSystem and initializes
+	//    PostgreSQL (initdb + CREATE DATABASE), starts NATS, applies migrations, and launches
+	//    API/Worker/Scheduler (+ Caddy in server mode).
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if !serviceAlreadyRunning {
+		fmt.Println("Installing and starting the SparTask Windows service (initializing PostgreSQL)...")
+		if err := winServiceInstall(ctx, exe, s.dir); err != nil {
+			return again(err)
+		}
+		if err := winServiceStart(ctx); err != nil {
+			return again(err)
+		}
+	} else {
+		fmt.Println("SparTask Windows service is already running; resuming installation...")
+	}
+	fmt.Println("Waiting for SparTask API to become healthy...")
+	if err := waitNativeHealth(ctx, nativeAPIPort(env), 3*time.Minute); err != nil {
+		return again(fmt.Errorf("%w (inspect logs in %s)", err, p.logsDir()))
+	}
+
+	// 4. Install license and create initial company & administrator.
+	if state.Company != nil {
+		if err := completeNativeCompany(ctx, s, p, pr, env, state, password); err != nil {
+			return again(err)
+		}
+	}
+
+	// 5. Open Windows Firewall for 80/443 in server mode, and schedule daily backups.
+	if nativeMode(env) == nativeModeServer {
+		if err := winFirewallAllowWeb(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not add Windows Firewall rule for ports 80/443: %v\n", err)
+		}
+	}
+	if state.BackupJob {
+		if err := winBackupTaskInstall(ctx, exe, s.dir); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not create daily backup scheduled task: %v\n", err)
+		}
+	}
+
+	if err := removeInstallState(s); err != nil {
+		return err
+	}
+	publicURL := nativePublicURL(env)
+	urlMarkerPath := s.path(nativeInstallURLMarker)
+	if err := os.WriteFile(urlMarkerPath, []byte(publicURL+"\n"), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not write %s: %v\n", nativeInstallURLMarker, err)
+	} else if err := allowPublicReadFileACL(ctx, urlMarkerPath); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not set read permission on %s: %v\n", nativeInstallURLMarker, err)
+	}
+
+	fmt.Printf("\nSparTask %s is running at %s\n", env.Get("SPARTASK_VERSION"), publicURL)
+	if state.Company != nil {
+		fmt.Printf("Company: %s | Administrator: %s\n", state.Company.Name, state.Company.AdminEmail)
+	}
+	fmt.Printf("Data directory: %s\n", s.dir)
+	return nil
+}
+
+func runNativeUpgrade(ctx context.Context, s stack, args []string) error {
+	fs := flag.NewFlagSet("native upgrade", flag.ContinueOnError)
+	programDir := fs.String("program-dir", "", "directory holding updated SparTask binaries")
+	rollbackBin := fs.String("rollback-bin", "", "optional backup directory of previous bin/ to restore on failure")
+	version := fs.String("version", "", "new SparTask version")
+	noBackup := fs.Bool("no-backup", false, "skip pre-upgrade backup")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	envPath := s.path(".env")
+	prevEnvBytes, err := os.ReadFile(envPath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", envPath, err)
+	}
+	env := parseEnv(prevEnvBytes)
+	prevVersion := env.Get("SPARTASK_VERSION")
+
+	if *programDir == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		*programDir = filepath.Dir(exe)
+	}
+	*programDir, err = filepath.Abs(*programDir)
+	if err != nil {
+		return err
+	}
+	p := nativePaths{programDir: *programDir, dataDir: s.dir}
+	if err := verifyNativeBundle(p, nativeMode(env)); err != nil {
+		return err
+	}
+
+	backupHint := "Use your pre-upgrade backup in " + filepath.Join(s.dir, "backups") + " if database migrations already ran."
+	if !*noBackup {
+		fmt.Println("Creating pre-upgrade encrypted backup...")
+		dir, err := nativeBackup(ctx, s)
+		if err != nil {
+			return fmt.Errorf("pre-upgrade backup failed (pass -no-backup to skip): %w", err)
+		}
+		fmt.Println("Backup saved to", dir)
+		backupHint = "If database migrations already ran, restore with: spartaskctl -dir " + s.dir + " restore " + dir
+	}
+
+	fmt.Println("Stopping SparTask service...")
+	if err := winServiceStop(ctx); err != nil {
+		return err
+	}
+
+	// Ensure sensitive data directory ACLs remain locked down across upgrades.
+	if err := restrictNativeSensitiveDirs(ctx, s.dir); err != nil {
+		return err
+	}
+
+	// Sync any newly added template settings without clobbering existing values.
+	if tmpl, err := readEnvFile(p.templateEnv()); err == nil {
+		if rules, err := readRules(p.templateEnv()); err == nil {
+			if _, err := syncEnv(".env", env, rules, tmpl, false); err != nil {
+				return fmt.Errorf("sync .env with template: %w", err)
+			}
+		}
+	}
+	env.Set("SPARTASK_PROGRAM_DIR", *programDir)
+	if v := strings.TrimPrefix(strings.TrimSpace(*version), "v"); v != "" {
+		env.Set("SPARTASK_VERSION", v)
+	}
+	if err := saveNativeEnv(ctx, envPath, env); err != nil {
+		return err
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := winServiceInstall(ctx, exe, s.dir); err != nil {
+		return err
+	}
+
+	rollback := func(cause error) error {
+		fmt.Fprintf(os.Stderr, "Upgrade failed (%v); rolling back to %s...\n", cause, prevVersion)
+		if stopErr := winServiceStop(ctx); stopErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: stop service during rollback: %v\n", stopErr)
+		}
+		if writeErr := writeSecretFile(envPath, prevEnvBytes); writeErr != nil {
+			return errors.Join(cause, fmt.Errorf("restore previous .env: %w", writeErr))
+		}
+		if aclErr := restrictNativeSecretACL(ctx, envPath); aclErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: restore .env ACL: %v\n", aclErr)
+		}
+		if *rollbackBin != "" {
+			if copyErr := copyDirFiles(*rollbackBin, filepath.Join(*programDir, "bin")); copyErr != nil {
+				return errors.Join(cause, fmt.Errorf("restore previous binaries from %s: %w", *rollbackBin, copyErr))
+			}
+		}
+		if startErr := winServiceStart(ctx); startErr != nil {
+			return errors.Join(cause, fmt.Errorf("restart previous release %s failed (%w). %s", prevVersion, startErr, backupHint))
+		}
+		return fmt.Errorf("upgrade failed and was rolled back to %s: %w. %s", prevVersion, cause, backupHint)
+	}
+
+	fmt.Println("Starting upgraded SparTask service (migrations run automatically)...")
+	if err := winServiceStart(ctx); err != nil {
+		return rollback(err)
+	}
+	if err := waitNativeHealth(ctx, nativeAPIPort(env), 3*time.Minute); err != nil {
+		return rollback(fmt.Errorf("upgraded SparTask did not become healthy: %w (check %s)", err, p.logsDir()))
+	}
+	if *rollbackBin != "" {
+		if rmErr := os.RemoveAll(*rollbackBin); rmErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: remove rollback directory %s: %v\n", *rollbackBin, rmErr)
+		}
+	}
+	fmt.Printf("SparTask %s -> %s upgrade completed successfully (%s)\n", prevVersion, env.Get("SPARTASK_VERSION"), nativePublicURL(env))
+	return nil
+}
+
+func copyDirFiles(srcDir, dstDir string) error {
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if err := copySingleFile(filepath.Join(srcDir, entry.Name()), filepath.Join(dstDir, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copySingleFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		closeErr := out.Close()
+		return errors.Join(err, closeErr)
+	}
+	return out.Close()
+}
+
+func runNativeUninstall(ctx context.Context, s stack, args []string) error {
+	fs := flag.NewFlagSet("native uninstall", flag.ContinueOnError)
+	purge := fs.Bool("purge", false, "also delete all SparTask data, database, configuration and backups")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	fmt.Println("Stopping and removing SparTask Windows service...")
+	if err := winServiceDelete(ctx); err != nil {
+		return err
+	}
+	if err := winBackupTaskRemove(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: remove daily backup task: %v\n", err)
+	}
+	if err := winFirewallRemoveWeb(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: remove firewall rule: %v\n", err)
+	}
+	if *purge {
+		fmt.Printf("Removing data directory %s ...\n", s.dir)
+		if err := os.RemoveAll(s.dir); err != nil {
+			return fmt.Errorf("remove %s: %w", s.dir, err)
+		}
+	} else {
+		fmt.Printf("SparTask service removed. Your data and backups remain in %s\n", s.dir)
+	}
+	return nil
+}
+
+func verifyNativeBundle(p nativePaths, mode string) error {
+	required := []string{
+		p.appBin("api"),
+		p.appBin("worker"),
+		p.appBin("scheduler"),
+		p.appBin("migrate"),
+		p.appBin("spartask-admin"),
+		p.pgBin("initdb"),
+		p.pgBin("pg_ctl"),
+		p.pgBin("pg_isready"),
+		p.pgBin("pg_dump"),
+		p.pgBin("pg_restore"),
+		p.pgBin("psql"),
+		p.natsBin(),
+		p.templateEnv(),
+	}
+	if mode == nativeModeServer {
+		required = append(required, p.caddyBin())
+	}
+	var missing []string
+	for _, path := range required {
+		if !fileExists(path) {
+			missing = append(missing, path)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("incomplete SparTask Windows installation bundle; missing files:\n  - %s", strings.Join(missing, "\n  - "))
+	}
+	return nil
+}
+
+func validateOrAskNativeOptions(pr *prompter, o *nativeInstallOptions) error {
+	var err error
+	if o.activation != "" {
+		o.licenseServer, err = licenseServerURL(o.licenseServer)
+		if err != nil {
+			return err
+		}
+		if o.admin.email, err = pr.ask("Administrator e-mail", o.admin.email, true); err != nil {
+			return err
+		}
+		if addr, err := mail.ParseAddress(o.admin.email); err != nil || addr.Address != o.admin.email {
+			return fmt.Errorf("invalid administrator e-mail %q", o.admin.email)
+		}
+		if o.admin.name, err = pr.ask("Administrator full name", o.admin.name, true); err != nil {
+			return err
+		}
+		if o.admin.password, err = askAdminPassword(pr); err != nil {
+			return err
+		}
+	} else if o.mode == nativeModeServer {
+		if o.domain, err = pr.ask("Domain (e.g. spartask.company.com)", o.domain, true); err != nil {
+			return err
+		}
+		o.domain = strings.ToLower(strings.TrimSpace(o.domain))
+		if !domainPattern.MatchString(o.domain) {
+			return fmt.Errorf("invalid domain %q (no scheme, no port)", o.domain)
+		}
+	}
+	if o.mode == nativeModeServer {
+		switch o.tls {
+		case tlsACME:
+			if o.admin.email == "" {
+				if o.admin.email, err = pr.ask("Let's Encrypt contact e-mail", "", true); err != nil {
+					return err
+				}
+			}
+		case tlsFiles:
+			if o.certFile == "" || o.keyFile == "" {
+				return errors.New(`-tls files requires -cert <pem> and -key <pem>`)
+			}
+		case tlsInternal:
+		default:
+			return fmt.Errorf(`-tls must be "acme", "files" or "internal" (got %q)`, o.tls)
+		}
+	}
+	return nil
+}
+
+func checkNativeBasePorts(mode string) error {
+	if err := checkPortFree(fmt.Sprintf("127.0.0.1:%d", defaultNativePGPort)); err != nil {
+		return fmt.Errorf("internal PostgreSQL port conflict: %w", err)
+	}
+	if err := checkPortFree(fmt.Sprintf("127.0.0.1:%d", defaultNativeNATSPort)); err != nil {
+		return fmt.Errorf("internal NATS port conflict: %w", err)
+	}
+	if mode == nativeModeServer {
+		for _, port := range []int{80, 443} {
+			if err := checkPortFree(fmt.Sprintf(":%d", port)); err != nil {
+				return fmt.Errorf("port %d is already in use (stop IIS or another web server first): %w", port, err)
+			}
+		}
+		if err := checkPortFree(fmt.Sprintf("127.0.0.1:%d", defaultNativeServerAPIPort)); err != nil {
+			return fmt.Errorf("internal API port conflict: %w", err)
+		}
+	}
+	return nil
+}
+
+func buildNativeEnv(p nativePaths, o nativeInstallOptions) (*envFile, error) {
+	env, err := readEnvFile(p.templateEnv())
+	if err != nil {
+		return nil, err
+	}
+	rules, err := readRules(p.templateEnv())
+	if err != nil {
+		return nil, err
+	}
+	env.Set("SPARTASK_RUNTIME", runtimeNative)
+	env.Set("SPARTASK_PROGRAM_DIR", p.programDir)
+	env.Set("SPARTASK_NATIVE_MODE", o.mode)
+	env.Set("SPARTASK_VERSION", o.version)
+	env.Set("SPARTASK_PG_PORT", strconv.Itoa(defaultNativePGPort))
+	env.Set("SPARTASK_NATS_PORT", strconv.Itoa(defaultNativeNATSPort))
+
+	if o.mode == nativeModeLocal {
+		env.Set("SPARTASK_API_PORT", strconv.Itoa(o.port))
+		env.Set("SPARTASK_DOMAIN", "localhost")
+		env.Set("SPARTASK_SITES", "localhost")
+		env.Set("SPARTASK_TLS", tlsInternal)
+		addr := fmt.Sprintf("http://localhost:%d", o.port)
+		if o.port == 80 {
+			addr = "http://localhost"
+		}
+		env.Set("SPARTASK_WEB_BASE_URL", addr)
+		env.Set("SPARTASK_EGRESS_ALLOW_PRIVATE", "true")
+	} else {
+		env.Set("SPARTASK_API_PORT", strconv.Itoa(defaultNativeServerAPIPort))
+		env.Set("SPARTASK_DOMAIN", o.domain)
+		switch o.tls {
+		case tlsInternal:
+			env.Set("SPARTASK_TLS", tlsInternal)
+		case tlsACME:
+			env.Set("SPARTASK_TLS", o.admin.email)
+		default:
+			env.Set("SPARTASK_TLS", certificateFilesValue)
+		}
+	}
+	if _, err := syncEnv(".env", env, rules, nil, true); err != nil {
+		return nil, err
+	}
+	return env, nil
+}
+
+func copyNativeCertificates(s stack, certSrc, keySrc string) error {
+	for _, pair := range []struct{ src, dst string }{
+		{certSrc, s.path("certs", "cert.pem")},
+		{keySrc, s.path("certs", "key.pem")},
+	} {
+		data, err := os.ReadFile(pair.src)
+		if err != nil {
+			return fmt.Errorf("read certificate file %s: %w", pair.src, err)
+		}
+		if err := writeSecretFile(pair.dst, data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func nativeActivate(ctx context.Context, p nativePaths, env *envFile, a pendingActivation) (*companyState, error) {
+	fmt.Printf("Activating with %s ...\n", a.LicenseServer)
+	cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"),
+		"license", "activate", "-code", a.Code, "-server", a.LicenseServer)
+	cmd.Dir = p.dataDir
+	cmd.Env = append(os.Environ(), installationKeyVariable+"="+env.Get(installationKeyVariable))
+	configureChildProcess(cmd)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("activation failed (%s): %w", strings.TrimSpace(stderr.String()), err)
+	}
+	var answer activationAnswer
+	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil {
+		return nil, fmt.Errorf("parse activation answer: %w", err)
+	}
+	return applyNativeActivation(env, a, answer)
+}
+
+func applyNativeActivation(env *envFile, a pendingActivation, answer activationAnswer) (*companyState, error) {
+	ep, err := parseNativeEndpoint(answer.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	if nativeMode(env) == nativeModeServer && ep.Mode != nativeModeServer {
+		return nil, fmt.Errorf("activation code is registered for %s (local), not an https server domain", answer.BaseURL)
+	}
+	if nativeMode(env) == nativeModeLocal && ep.Mode != nativeModeLocal {
+		return nil, fmt.Errorf("activation code is registered for %s (server), not http://localhost", answer.BaseURL)
+	}
+	id := a.CompanyID
+	if id == "" {
+		id = companyIDFromName(answer.OrganizationName)
+	}
+	if !companyIDPattern.MatchString(id) {
+		return nil, fmt.Errorf("cannot derive a company address id from %q; pass -company-id", answer.OrganizationName)
+	}
+	if answer.License == "" || answer.OrganizationName == "" {
+		return nil, errors.New("activation answer is incomplete")
+	}
+	env.Set("SPARTASK_DOMAIN", ep.Host)
+	env.Set("SPARTASK_SITES", ep.Host)
+	env.Set("SPARTASK_WEB_BASE_URL", ep.Address)
+	if ep.Mode == nativeModeLocal {
+		env.Set("SPARTASK_API_PORT", strconv.Itoa(ep.Port))
+	}
+	env.Set("SPARTASK_ROOT_TENANT", id)
+	env.Set("SPARTASK_SIGNUP_MODE", "closed")
+	env.Set("SPARTASK_PLATFORM_TENANT_IDS", id)
+	env.Set("SPARTASK_LICENSE_SERVER", a.LicenseServer)
+	if err := applyMarketplace(env, answer); err != nil {
+		return nil, err
+	}
+	return &companyState{
+		ID:         id,
+		Name:       answer.OrganizationName,
+		Address:    ep.Address,
+		AdminEmail: a.AdminEmail,
+		AdminName:  a.AdminName,
+		License:    answer.License,
+	}, nil
+}
+
+func completeNativeCompany(ctx context.Context, s stack, p nativePaths, pr *prompter, env *envFile, state *installState, password string) error {
+	c := state.Company
+	appEnv := nativeAppEnv(p, env)
+	if !c.LicenseInstalled {
+		cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), "license", "install", "-f", "-")
+		cmd.Dir = p.dataDir
+		cmd.Env = appEnv
+		cmd.Stdin = strings.NewReader(c.License + "\n")
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		configureChildProcess(cmd)
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("install license: %w", err)
+		}
+		c.LicenseInstalled = true
+		if err := saveNativeState(ctx, s, state); err != nil {
+			return err
+		}
+	}
+	if c.Created {
+		return nil
+	}
+	if password == "" {
+		var err error
+		if password, err = askAdminPassword(pr); err != nil {
+			return err
+		}
+	}
+	cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), "company", "create",
+		"-id", c.ID, "-name", c.Name, "-admin-email", c.AdminEmail, "-admin-name", c.AdminName)
+	cmd.Dir = p.dataDir
+	cmd.Env = appEnv
+	cmd.Stdin = strings.NewReader(password + "\n")
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	configureChildProcess(cmd)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("create company %s: %w", c.Name, err)
+	}
+	c.Created = true
+	return saveNativeState(ctx, s, state)
+}
+
+// ensureNativePostgresCluster runs initdb once when PG_VERSION is missing. It is called by the
+// Windows service supervisor under LocalSystem (never affected by Windows admin token stripping).
+func ensureNativePostgresCluster(ctx context.Context, p nativePaths, env *envFile) error {
+	pgVersionFile := filepath.Join(p.pgDataDir(), "PG_VERSION")
+	if fileExists(pgVersionFile) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(p.pgDataDir()), 0o700); err != nil {
+		return err
+	}
+	pwFile := filepath.Join(p.dataDir, "data", ".pg-init-pw.tmp")
+	if err := os.WriteFile(pwFile, []byte(env.Get("DB_PASSWORD")+"\n"), 0o600); err != nil {
+		return fmt.Errorf("write temporary postgres password file: %w", err)
+	}
+	defer func() {
+		if rmErr := os.Remove(pwFile); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "warning: remove temporary password file: %v\n", rmErr)
+		}
+	}()
+
+	dbUser := envOr(env, "DB_USER", "spartask")
+	initCmd := exec.CommandContext(ctx, p.pgBin("initdb"),
+		"-D", p.pgDataDir(),
+		"-U", dbUser,
+		"-E", "UTF8",
+		"--locale=C",
+		"-A", "scram-sha-256",
+		"--pwfile="+pwFile,
+	)
+	configureChildProcess(initCmd)
+	if out, err := initCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("initdb failed: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// ensureNativePostgresDatabase verifies the application database exists on the already-running
+// PostgreSQL instance and creates it if missing.
+func ensureNativePostgresDatabase(ctx context.Context, p nativePaths, env *envFile) error {
+	dbUser := envOr(env, "DB_USER", "spartask")
+	dbName := envOr(env, "DB_NAME", "spartask")
+	if dbName == "postgres" {
+		return nil
+	}
+	checkSQL := fmt.Sprintf("SELECT 1 FROM pg_database WHERE datname = '%s';", strings.ReplaceAll(dbName, `'`, `''`))
+	checkCmd := exec.CommandContext(ctx, p.pgBin("psql"),
+		"-h", "127.0.0.1",
+		"-p", strconv.Itoa(nativePGPort(env)),
+		"-U", dbUser,
+		"-d", "postgres",
+		"-tAc", checkSQL,
+	)
+	checkCmd.Env = append(os.Environ(), "PGPASSWORD="+env.Get("DB_PASSWORD"))
+	configureChildProcess(checkCmd)
+	out, err := checkCmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("check database %s: %w: %s", dbName, err, strings.TrimSpace(string(out)))
+	}
+	if strings.TrimSpace(string(out)) == "1" {
+		return nil
+	}
+
+	createSQL := fmt.Sprintf(`CREATE DATABASE "%s" OWNER "%s";`, strings.ReplaceAll(dbName, `"`, `""`), strings.ReplaceAll(dbUser, `"`, `""`))
+	psql := exec.CommandContext(ctx, p.pgBin("psql"),
+		"-h", "127.0.0.1",
+		"-p", strconv.Itoa(nativePGPort(env)),
+		"-U", dbUser,
+		"-d", "postgres",
+		"-v", "ON_ERROR_STOP=1",
+		"-c", createSQL,
+	)
+	psql.Env = append(os.Environ(), "PGPASSWORD="+env.Get("DB_PASSWORD"))
+	configureChildProcess(psql)
+	if out, err := psql.CombinedOutput(); err != nil {
+		return fmt.Errorf("create database %s: %w: %s", dbName, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}

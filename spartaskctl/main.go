@@ -10,7 +10,7 @@
 //	spartaskctl backup                     database dumps + storage + config into backups/
 //	spartaskctl restore <backups/TS>       replace the data with a backup
 //	spartaskctl demo apply <file.json>     create or reset a demo company (users, roles, data sources)
-//	spartaskctl hyperv install [flags]     Windows: a Hyper-V VM with Ubuntu, installed like a Linux server
+//	spartaskctl native install [flags]     Windows: native Windows service installation (server or local PC)
 package main
 
 import (
@@ -71,15 +71,14 @@ Commands:
                                  without one no company can be created
   license renew                  renew the license with the license service now (the scheduler
                                  renews it 30 days before it expires)
-  hyperv install [-cpus 2] [-memory-gb 4] [-disk-gb 64] [-subnet CIDR] [-dns IP,IP]
-          <install options>      Windows Server (or Windows 10/11 Pro): runs SparTask in a Hyper-V
-                                 VM with Ubuntu 24.04 behind a NAT network; ports 80 and 443 of
-                                 this computer are forwarded to it, and the install options go to
-                                 spartaskctl install inside it. Run again after a restart or a
-                                 failure: it continues where it stopped
-  hyperv ssh [-- command]        a shell in that VM, or a command there
-  hyperv uninstall [-yes]        remove that VM with all its data, its network, forwarded ports
-                                 and firewall rule
+  native install [-mode server|local] [-activation CODE] [-license-server URL]
+          [-admin-email E] [-admin-name N] [-tls acme|files|internal] [-port 8080] [-y]
+                                 Windows: install SparTask natively as a Windows service (no Hyper-V,
+                                 no Docker). Supports Windows Server (domain + HTTPS 80/443) and
+                                 personal PC (localhost + custom port)
+  native upgrade                 backup, update binaries/config, migrate and restart the service
+  native uninstall [-purge]      remove the Windows service, backup task and firewall rule
+  native start|stop|restart      control the SparTask Windows service
   version                        print the spartaskctl version
 `
 
@@ -112,36 +111,71 @@ func main() {
 
 func run(ctx context.Context, s stack, command string, args []string) error {
 	switch command {
-	case "install":
-		return runInstall(ctx, s, args)
-	case "update":
-		return runUpdate(ctx, s, args)
-	case "restart":
-		return runRestart(ctx, s)
-	case "config":
-		return runConfig(ctx, s, args)
-	case "status":
-		return runStatus(ctx, s)
-	case "logs":
-		return s.compose(ctx, append([]string{"logs", "-f", "--tail", "200"}, args...)...)
-	case "backup":
-		return runBackup(ctx, s)
-	case "restore":
-		return runRestore(ctx, s, args)
-	case "demo":
-		return runDemo(ctx, s, args)
-	case "system-processes":
-		return runSystemProcesses(ctx, s, args)
-	case "license":
-		return runLicense(ctx, s, args)
-	case "hyperv":
-		return runHyperV(ctx, args)
 	case "version":
 		fmt.Println(toolVersion)
 		return nil
 	case "help", "-h", "--help":
 		fmt.Printf(usage, toolVersion)
 		return nil
+	case "native":
+		return runNative(ctx, s, args)
+	}
+	native, err := detectNativeStack(s)
+	if err != nil {
+		return err
+	}
+	switch command {
+	case "install":
+		return runInstall(ctx, s, args)
+	case "update":
+		if native {
+			return errors.New("native Windows installations are upgraded by running the new SparTask-Setup.exe installer (or `spartaskctl native upgrade`)")
+		}
+		return runUpdate(ctx, s, args)
+	case "restart":
+		if native {
+			return nativeRestart(ctx, s)
+		}
+		return runRestart(ctx, s)
+	case "config":
+		return runConfig(ctx, s, args)
+	case "status":
+		if native {
+			return nativeStatus(ctx, s)
+		}
+		return runStatus(ctx, s)
+	case "logs":
+		if native {
+			return nativeLogs(ctx, s, args)
+		}
+		return s.compose(ctx, append([]string{"logs", "-f", "--tail", "200"}, args...)...)
+	case "backup":
+		if native {
+			dir, err := nativeBackup(ctx, s)
+			if err != nil {
+				return err
+			}
+			fmt.Println("Backup written to", dir)
+			return nil
+		}
+		return runBackup(ctx, s)
+	case "restore":
+		if native {
+			return nativeRestore(ctx, s, args)
+		}
+		return runRestore(ctx, s, args)
+	case "demo":
+		return runDemo(ctx, s, args)
+	case "system-processes":
+		if native {
+			return nativeSystemProcesses(ctx, s, args)
+		}
+		return runSystemProcesses(ctx, s, args)
+	case "license":
+		if native {
+			return nativeLicense(ctx, s, args)
+		}
+		return runLicense(ctx, s, args)
 	default:
 		return fmt.Errorf("unknown command %q (see spartaskctl help)", command)
 	}
