@@ -37,6 +37,14 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
+# Default pinned SHA256 for the bundled EnterpriseDB PostgreSQL 16.8-1 Windows x64 binaries archive.
+$DefaultPostgresSha256ByVersion = @{
+  "16.8-1" = "46903bb56bb0a40a81768703fa7420f0690095685da040bed2c584b900a1124c"
+}
+if (-not $PostgresSha256 -and $DefaultPostgresSha256ByVersion.ContainsKey($PostgresVersion)) {
+  $PostgresSha256 = $DefaultPostgresSha256ByVersion[$PostgresVersion]
+}
+
 $Version = $Version.TrimStart('v')
 $DeployRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $OutDir)   { $OutDir   = Join-Path $DeployRoot 'dist' }
@@ -75,7 +83,17 @@ function Assert-ChecksumFromManifest {
     [string]$Algorithm
   )
   Write-Host "Verifying $FileName ($Algorithm) against $ManifestUrl ..."
-  $manifest = (Invoke-WebRequest -UseBasicParsing -Uri $ManifestUrl).Content
+  # Download to file and read as UTF-8 text: GitHub serves checksum manifests as
+  # application/octet-stream, which PowerShell 7 returns as byte[] on .Content.
+  $tmpManifest = Join-Path ([IO.Path]::GetTempPath()) ("spartask-manifest-" + [IO.Path]::GetRandomFileName())
+  try {
+    Invoke-WebRequest -UseBasicParsing -Uri $ManifestUrl -OutFile $tmpManifest
+    $manifest = Get-Content -LiteralPath $tmpManifest -Raw -Encoding UTF8
+  } finally {
+    if (Test-Path -LiteralPath $tmpManifest) {
+      Remove-Item -LiteralPath $tmpManifest -Force -ErrorAction SilentlyContinue
+    }
+  }
   $expected = $null
   foreach ($line in ($manifest -split "`r?`n")) {
     $trimmed = $line.Trim()
