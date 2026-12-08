@@ -430,6 +430,14 @@ func startNativePostgres(ctx context.Context, p nativePaths, env *envFile) error
 	}
 	pgPort := strconv.Itoa(nativePGPort(env))
 	opts := fmt.Sprintf("-h 127.0.0.1 -p %s", pgPort)
+	// Redirect pg_ctl stdout/stderr to a real file rather than CombinedOutput(): on Windows,
+	// pg_ctl spawns postgres.exe which inherits pipe handles, causing os/exec.CombinedOutput
+	// to block forever waiting for EOF after pg_ctl itself has exited.
+	ctlLogPath := p.logPath("pg_ctl")
+	ctlLog, err := os.OpenFile(ctlLogPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", ctlLogPath, err)
+	}
 	cmd := exec.CommandContext(ctx, p.pgBin("pg_ctl"),
 		"start",
 		"-D", p.pgDataDir(),
@@ -438,10 +446,20 @@ func startNativePostgres(ctx context.Context, p nativePaths, env *envFile) error
 		"-w",
 		"-t", "60",
 	)
+	cmd.Stdout = ctlLog
+	cmd.Stderr = ctlLog
 	configureChildProcess(cmd)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("pg_ctl start: %w: %s", err, strings.TrimSpace(string(out)))
+	runErr := cmd.Run()
+	closeErr := ctlLog.Close()
+	if runErr != nil {
+		out, readErr := os.ReadFile(ctlLogPath)
+		if readErr != nil {
+			return fmt.Errorf("pg_ctl start: %w", errors.Join(runErr, closeErr))
+		}
+		return fmt.Errorf("pg_ctl start: %w: %s", errors.Join(runErr, closeErr), strings.TrimSpace(string(out)))
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close %s: %w", ctlLogPath, closeErr)
 	}
 	return waitNativePostgres(ctx, p, env, 30*time.Second)
 }
