@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -235,6 +237,65 @@ func TestIsNativeStack(t *testing.T) {
 		t.Fatal("expected native stack detection")
 	}
 }
+
+func TestWithNativeInstallLogCapturesOutputAndError(t *testing.T) {
+	origLock := lockNativeLogDirs
+	lockNativeLogDirs = func(context.Context, string, string) {}
+	t.Cleanup(func() { lockNativeLogDirs = origLock })
+
+	dir := t.TempDir()
+	s := stack{dir: dir}
+	wantErr := "activation failed: code expired\nConfiguration is saved."
+
+	err := withNativeInstallLog(t.Context(), s, "install", func() error {
+		fmt.Println("step 1 ok")
+		fmt.Fprintln(os.Stderr, "stderr detail")
+		return os.ErrInvalid
+	})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	err2 := withNativeInstallLog(t.Context(), s, "install", func() error {
+		return &fakeErr{msg: wantErr}
+	})
+	if err2 == nil {
+		t.Fatal("expected second error")
+	}
+
+	raw, readErr := os.ReadFile(filepath.Join(dir, "logs", "install.log"))
+	if readErr != nil {
+		t.Fatalf("read install.log: %v", readErr)
+	}
+	text := string(raw)
+	for _, want := range []string{"step 1 ok", "stderr detail", "ERROR: activation failed: code expired"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("install.log missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestWithNativeInstallLogFallbackWhenLogUnopenable(t *testing.T) {
+	origLock := lockNativeLogDirs
+	lockNativeLogDirs = func(context.Context, string, string) {}
+	t.Cleanup(func() { lockNativeLogDirs = origLock })
+
+	// Create a regular file where the logs directory would be so MkdirAll fails cleanly.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "logs"), []byte("blocker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := &fakeErr{msg: "install boom"}
+	got := withNativeInstallLog(t.Context(), stack{dir: dir}, "install", func() error {
+		return want
+	})
+	if got != want {
+		t.Fatalf("got error %v, want %v", got, want)
+	}
+}
+
+type fakeErr struct{ msg string }
+
+func (e *fakeErr) Error() string { return e.msg }
 
 func envSliceToMap(items []string) map[string]string {
 	m := make(map[string]string, len(items))

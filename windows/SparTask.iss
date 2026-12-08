@@ -36,10 +36,14 @@ OutputBaseFilename=SparTask-Setup-{#AppVersion}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=assets\spartask.ico
+WizardImageFile=assets\wizard-banner.bmp
+WizardSmallImageFile=assets\wizard-small.bmp
+WizardImageStretch=yes
 CloseApplications=no
 RestartIfNeededByRun=no
 UninstallDisplayName=SparTask {#AppVersion}
-UninstallDisplayIcon={app}\spartaskctl.exe
+UninstallDisplayIcon={app}\spartask.ico
 
 [Languages]
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
@@ -85,9 +89,9 @@ turkish.ErrAdminRequired=Yönetici adı soyadı ve geçerli bir e-posta adresi z
 turkish.ErrPassLen=Yönetici şifresi en az 12, en fazla 72 karakter olmalıdır.
 turkish.ErrPassMismatch=Girdiğiniz şifreler eşleşmiyor.
 turkish.ErrBackupFailed=Güncelleme öncesi yedekleme veya servis durdurma başarısız oldu. Ayrıntı için C:\ProgramData\SparTask\logs klasörünü kontrol edin.
-turkish.ErrProvisionFailed=SparTask yapılandırması tamamlanamadı (hata kodu: %d). Ayrıntı için C:\ProgramData\SparTask\logs klasörünü kontrol edin.
+turkish.ErrProvisionFailed=SparTask yapılandırması tamamlanamadı (hata kodu: %d).%n%nHata: %s%n%nAyrıntılı log: C:\ProgramData\SparTask\logs\install.log
 turkish.FinishedFailedHeading=SparTask kurulumu tamamlanamadı
-turkish.FinishedFailedBody=Dosyalar kopyalandı ancak SparTask başlatılamadı veya yapılandırma adımı hata verdi.%n%nHatanın nedenini C:\ProgramData\SparTask\logs klasöründeki loglarda görebilirsiniz. Sorunu giderdikten sonra kurulumu tekrar çalıştırabilirsiniz.
+turkish.FinishedFailedBody=Dosyalar kopyalandı ancak SparTask başlatılamadı veya yapılandırma adımı hata verdi.%n%nSon hata: %s%n%nAyrıntılı log: C:\ProgramData\SparTask\logs\install.log%nSorunu giderdikten sonra kurulumu tekrar çalıştırabilirsiniz.
 turkish.StatusProvisioning=SparTask veritabanı, servis ve ilk yapılandırma kuruluyor (1-2 dakika sürebilir)...
 turkish.StatusUpgrading=SparTask güncelleniyor ve veritabanı geçişleri uygulanıyor...
 turkish.OpenBrowser=SparTask'ı tarayıcıda aç
@@ -137,9 +141,9 @@ english.ErrAdminRequired=Administrator full name and a valid e-mail address are 
 english.ErrPassLen=Administrator password must be between 12 and 72 characters.
 english.ErrPassMismatch=The passwords do not match.
 english.ErrBackupFailed=Pre-upgrade backup or service stop failed. Check C:\ProgramData\SparTask\logs for details.
-english.ErrProvisionFailed=SparTask provisioning did not complete (exit code: %d). Check C:\ProgramData\SparTask\logs for details.
+english.ErrProvisionFailed=SparTask provisioning did not complete (exit code: %d).%n%nError: %s%n%nFull log: C:\ProgramData\SparTask\logs\install.log
 english.FinishedFailedHeading=SparTask setup did not complete
-english.FinishedFailedBody=Program files were copied, but SparTask failed to start or finish configuration.%n%nInspect the logs in C:\ProgramData\SparTask\logs, resolve the issue, and run the installer again to resume.
+english.FinishedFailedBody=Program files were copied, but SparTask failed to start or finish configuration.%n%nLast error: %s%n%nFull log: C:\ProgramData\SparTask\logs\install.log%nResolve the issue and run the installer again to resume.
 english.StatusProvisioning=Initializing PostgreSQL, Windows service and SparTask configuration (this may take 1-2 minutes)...
 english.StatusUpgrading=Upgrading SparTask and applying database migrations...
 english.OpenBrowser=Open SparTask in browser
@@ -152,17 +156,18 @@ english.MenuUninstall=Uninstall SparTask
 
 [Files]
 Source: "{#StageDir}\spartaskctl.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "assets\spartask.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\bin\*"; DestDir: "{app}\bin"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\deps\*"; DestDir: "{app}\deps"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\templates\*"; DestDir: "{app}\templates"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{cm:MenuOpen}"; Filename: "{cmd}"; Parameters: "/c for /f ""usebackq delims="" %u in (""{commonappdata}\SparTask\install-url.txt"") do start """" ""%u"""; IconFilename: "{app}\spartaskctl.exe"
-Name: "{group}\{cm:MenuStatus}"; Filename: "powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -Command ""Start-Process powershell -Verb RunAs -ArgumentList '-NoExit','-Command','& ''{app}\spartaskctl.exe'' -dir ''{commonappdata}\SparTask'' status'"""; IconFilename: "{app}\spartaskctl.exe"
-Name: "{group}\{cm:MenuBackup}"; Filename: "powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -Command ""Start-Process powershell -Verb RunAs -ArgumentList '-NoExit','-Command','& ''{app}\spartaskctl.exe'' -dir ''{commonappdata}\SparTask'' backup'"""; IconFilename: "{app}\spartaskctl.exe"
-Name: "{group}\{cm:MenuLogs}"; Filename: "powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -Command ""Start-Process powershell -Verb RunAs -ArgumentList '-NoExit','-Command','& ''{app}\spartaskctl.exe'' -dir ''{commonappdata}\SparTask'' logs api'"""; IconFilename: "{app}\spartaskctl.exe"
-Name: "{group}\{cm:MenuUninstall}"; Filename: "{uninstallexe}"
+Name: "{group}\{cm:MenuOpen}"; Filename: "{cmd}"; Parameters: "/c for /f ""usebackq delims="" %u in (""{commonappdata}\SparTask\install-url.txt"") do start """" ""%u"""; IconFilename: "{app}\spartask.ico"
+Name: "{group}\{cm:MenuStatus}"; Filename: "powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -Command ""Start-Process powershell -Verb RunAs -ArgumentList '-NoExit','-Command','& ''{app}\spartaskctl.exe'' -dir ''{commonappdata}\SparTask'' status'"""; IconFilename: "{app}\spartask.ico"
+Name: "{group}\{cm:MenuBackup}"; Filename: "powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -Command ""Start-Process powershell -Verb RunAs -ArgumentList '-NoExit','-Command','& ''{app}\spartaskctl.exe'' -dir ''{commonappdata}\SparTask'' backup'"""; IconFilename: "{app}\spartask.ico"
+Name: "{group}\{cm:MenuLogs}"; Filename: "powershell.exe"; Parameters: "-NoProfile -WindowStyle Hidden -Command ""Start-Process powershell -Verb RunAs -ArgumentList '-NoExit','-Command','& ''{app}\spartaskctl.exe'' -dir ''{commonappdata}\SparTask'' logs api'"""; IconFilename: "{app}\spartask.ico"
+Name: "{group}\{cm:MenuUninstall}"; Filename: "{uninstallexe}"; IconFilename: "{app}\spartask.ico"
 
 [Run]
 Filename: "{code:GetInstalledURL}"; Description: "{cm:OpenBrowser}"; Flags: shellexec postinstall skipifsilent nowait; Check: IsProvisionOK
@@ -195,6 +200,7 @@ var
   BackupCheckBox: TNewCheckBox;
 
   ProvisionOK: Boolean;
+  LastInstallError: string;
 
 function DataDir(): string;
 begin
@@ -219,6 +225,59 @@ end;
 function IsProvisionOK(): Boolean;
 begin
   Result := ProvisionOK;
+end;
+
+function GetInstallLogLineCount(): Integer;
+var
+  Lines: TArrayOfString;
+begin
+  Result := 0;
+  if LoadStringsFromFile(DataDir() + '\logs\install.log', Lines) then
+    Result := GetArrayLength(Lines);
+end;
+
+function ReadLastInstallError(StartLine: Integer): string;
+var
+  Lines: TArrayOfString;
+  I, ScanStart: Integer;
+  Line: string;
+begin
+  Result := '(see C:\ProgramData\SparTask\logs\install.log)';
+  if not LoadStringsFromFile(DataDir() + '\logs\install.log', Lines) then
+    Exit;
+  if GetArrayLength(Lines) <= StartLine then
+    Exit;
+  ScanStart := StartLine;
+  { Only inspect lines written after the latest "=== ... spartaskctl native ..." run header. }
+  for I := GetArrayLength(Lines) - 1 downto StartLine do
+  begin
+    Line := Trim(Lines[I]);
+    if (Pos('===', Line) = 1) and (Pos('spartaskctl native ', Line) > 0) then
+    begin
+      ScanStart := I + 1;
+      Break;
+    end;
+  end;
+  { Prefer the last explicit ERROR: summary line written by spartaskctl in this run. }
+  for I := GetArrayLength(Lines) - 1 downto ScanStart do
+  begin
+    Line := Trim(Lines[I]);
+    if Pos('ERROR:', Line) = 1 then
+    begin
+      Result := Trim(Copy(Line, 7, Length(Line)));
+      Exit;
+    end;
+  end;
+  { Fallback to the last non-empty non-header line from this run. }
+  for I := GetArrayLength(Lines) - 1 downto ScanStart do
+  begin
+    Line := Trim(Lines[I]);
+    if (Line <> '') and (Pos('===', Line) <> 1) then
+    begin
+      Result := Line;
+      Exit;
+    end;
+  end;
 end;
 
 function GetInstalledURL(Param: string): string;
@@ -481,7 +540,7 @@ begin
   if (CurPageID = wpFinished) and (not ProvisionOK) then
   begin
     WizardForm.FinishedHeadingLabel.Caption := CustomMessage('FinishedFailedHeading');
-    WizardForm.FinishedLabel.Caption := CustomMessage('FinishedFailedBody');
+    WizardForm.FinishedLabel.Caption := Format(CustomMessage('FinishedFailedBody'), [LastInstallError]);
   end;
 end;
 
@@ -595,13 +654,15 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ExePath, Params, ModeVal, ActCode, LicSrv: string;
-  ResultCode: Integer;
+  ResultCode, LogStartLine: Integer;
 begin
   if CurStep <> ssPostInstall then
     Exit;
 
   ProvisionOK := False;
+  LastInstallError := '';
   ExePath := ExpandConstant('{app}\spartaskctl.exe');
+  LogStartLine := GetInstallLogLineCount();
 
   if IsUpgrade() then
   begin
@@ -614,7 +675,10 @@ begin
     if Exec(ExePath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
       ProvisionOK := True
     else
-      MsgBox(Format(CustomMessage('ErrProvisionFailed'), [ResultCode]), mbError, MB_OK);
+    begin
+      LastInstallError := ReadLastInstallError(LogStartLine);
+      MsgBox(Format(CustomMessage('ErrProvisionFailed'), [ResultCode, LastInstallError]), mbError, MB_OK);
+    end;
     Exit;
   end;
 
@@ -659,7 +723,10 @@ begin
     if Exec(ExePath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
       ProvisionOK := True
     else
-      MsgBox(Format(CustomMessage('ErrProvisionFailed'), [ResultCode]), mbError, MB_OK);
+    begin
+      LastInstallError := ReadLastInstallError(LogStartLine);
+      MsgBox(Format(CustomMessage('ErrProvisionFailed'), [ResultCode, LastInstallError]), mbError, MB_OK);
+    end;
   finally
     SetEnvironmentVariable('SPARTASK_ADMIN_PASSWORD', '');
   end;
