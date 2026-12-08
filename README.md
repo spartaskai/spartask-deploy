@@ -14,14 +14,14 @@ SparTask'ı kendi sunucunuza kurmak ve işletmek için gereken her şey bu depod
 
 **1. Sunucu**
 
-| | Linux sunucu | Windows |
+| | Linux sunucu | Windows (Sunucu veya Kişisel PC) |
 |---|---|---|
-| Sistem | Ubuntu 24.04 LTS, x86_64 | Windows Server 2019 ya da sonrası, Windows 10/11 Pro; x86_64, işlemcide sanallaştırma açık |
-| Bellek | en az 4 GB | en az 8 GB (SparTask'ın sanal makinesine 4 GB ayrılır) |
-| Disk | en az 10 GB boş, önerilen 64 GB | 64 GB boş |
-| İşlemci | 2 vCPU | 2 vCPU ayrılır |
+| Sistem | Ubuntu 24.04 LTS, x86_64 | Windows Server 2019+ veya Windows 10/11 (Home/Pro), x86_64 |
+| Bellek | en az 4 GB | en az 4 GB (Hyper-V veya Docker gerekmez) |
+| Disk | en az 10 GB boş, önerilen 64 GB | en az 4 GB boş, üretim için önerilen 64 GB |
+| İşlemci | 2 vCPU | 2 çekirdek |
 
-2 vCPU / 4 GB pilot için başlangıç boyutudur; kullanıcı ve süreç sayısı arttıkça ölçüp büyütün. Windows'ta SparTask bir Hyper-V sanal makinesinde (Ubuntu) çalışır; ayrı bir Windows sürümü yoktur.
+2 vCPU / 4 GB pilot için başlangıç boyutudur; kullanıcı ve süreç sayısı arttıkça ölçüp büyütün. Windows'ta SparTask Hyper-V veya Docker olmadan, doğrudan **Next → Next kurulum sihirbazı (`SparTask-Setup.exe`)** ile yerel Windows servisi olarak kurulur.
 
 **2. Adres ve sertifika**
 
@@ -44,7 +44,6 @@ Sunucu yalnızca dışarıya bağlanır. Güvenlik duvarı ya da proxy şu adres
 | `accounts.spartask.ai` | aktivasyonda, sonra periyodik | lisans ve lisans yenileme |
 | `marketplace.spartask.ai` | modül kurarken | modül ve executor paketleri |
 | `acme-v02.api.letsencrypt.org` | yalnızca Let's Encrypt kullanılıyorsa | sertifika |
-| `cloud-images.ubuntu.com` | yalnızca Windows kurulumunda, bir kez | Ubuntu imajı |
 
 DNS, saat senkronizasyonu (NTP) ve e-posta (SMTP) de çalışmalıdır. Süreçleriniz kendi sistemlerinize (veritabanı, yapay zeka sağlayıcısı, web servisleri) bağlanacaksa o adresler de açık olmalıdır.
 
@@ -116,51 +115,37 @@ Etkileşimsiz kurulum: `-y` ile sorular sorulmaz; yönetici bilgileri `-admin-em
 
 </details>
 
-### Windows Server
+### Windows (Sunucu veya Kişisel PC)
 
-1. PowerShell'i **Yönetici olarak çalıştır** ile açın.
-2. Sayfadaki Windows komutunu çalıştırın:
+Windows'ta Hyper-V, Docker veya yeniden başlatma gerekmez. Tüm bileşenler (SparTask uygulaması, PostgreSQL 16, NATS ve Caddy) tek çevrimdışı kurulum dosyasının (`SparTask-Setup.exe`) içindedir.
 
-   ```powershell
-   & ([scriptblock]::Create((irm https://get.spartask.ai/windows))) -activation <kod> -license-server https://accounts.spartask.ai
-   ```
+1. `https://get.spartask.ai/windows` adresinden **`SparTask-Setup.exe`** kurulum dosyasını indirin ve çift tıklayıp çalıştırın.
+   - *(SmartScreen "Windows kişisel bilgisayarınızı korudu" uyarısı çıkarsa **Ek bilgi → Yine de çalıştır** seçin.)*
+2. Sihirbazda kurulum modunu seçip `accounts.spartask.ai/onprem` sayfasından aldığınız aktivasyon kodunu yapıştırın (firma adı, adres ve port koddan otomatik okunur):
+   - **Windows Sunucu (Domain + HTTPS, 80/443):** Alan adınızla (ör. `https://spartask.firmaniz.com.tr`) oluşturduğunuz aktivasyon kodunu girin; sertifika olarak Let's Encrypt, şirket `.pem`/`.key` dosyaları veya dahili CA seçin.
+   - **Kişisel Bilgisayar / Yerel Deneme (`localhost`):** Port 80/443 gerekmez; `accounts.spartask.ai/onprem` sayfasında adres olarak `http://localhost:8080` (veya istediğiniz başka bir yerel port) yazarak aldığınız aktivasyon kodunu girin.
+3. Yönetici adı, e-postası, şifresi (12–72 karakter) ve günlük otomatik yedekleme seçeneğini onaylayıp **Kur**'a basın.
+4. Kurulum 1–2 dakika içinde veritabanını hazırlar, **`SparTask`** Windows servisini kurup başlatır ve sonunda tarayıcıda SparTask'ı açar.
 
-   Adrese yalnızca şirket ağından ulaşılacaksa sertifika dosyalarını bu bilgisayardaki yollarıyla ekleyin; komut onları sanal makineye kendisi kopyalar:
+**Klasörler:**
+- Program dosyaları: `C:\Program Files\SparTask\`
+- Veri, veritabanı, ayarlar (`.env`), loglar ve yedekler: `C:\ProgramData\SparTask\`
 
-   ```powershell
-   & ([scriptblock]::Create((irm https://get.spartask.ai/windows))) -activation <kod> -license-server https://accounts.spartask.ai -tls files -cert C:\certs\spartask.pem -key C:\certs\spartask.key
-   ```
+**Yönetim (Başlat Menüsü kısayolları veya Yönetici olarak açılmış PowerShell):**
 
-3. Hyper-V kapalıysa komut onu açar ve durur. Windows'u yeniden başlatın, PowerShell'i yine yönetici olarak açıp **aynı komutu** tekrar çalıştırın.
-4. Sorular Linux'takiyle aynıdır ve bu pencereden yanıtlanır.
-5. Adresin DNS kaydı:
-   - internetten erişimde bu bilgisayarın internet adresini göstermelidir (bulut sağlayıcının güvenlik duvarında 80 ve 443 açık olmalı),
-   - şirket ağında bu bilgisayarın ağ adresini göstermelidir.
-
-Komut SparTask için `SparTask` adlı bir sanal makine ve NAT ağı (`172.30.230.0/24`) kurar, bilgisayarın 80 ve 443 portlarını sanal makineye yönlendirir ve sanal makinenin içinde Linux kurulumunu çalıştırır. Sanal makine Windows açılınca açılır, kapanınca düzgünce kapanır. Bilgisayarın 80 ya da 443 portunu başka bir program (ör. IIS) kullanıyorsa ya da ağ başka bir ağla çakışıyorsa hiçbir şey kurmadan nedenini söyler.
-
-Seçenekler (komutun herhangi bir yerine yazılabilir): `-cpus 2`, `-memory-gb 4`, `-disk-gb 64`, `-subnet 172.30.230.0/24` (şirket ağınızla çakışırsa), `-dns 10.0.0.2,10.0.0.3` (bilgisayar DNS'i kendisi veriyorsa gerekir).
-
-Bilgisayar kendi internet adresi üzerinden sanal makineye ulaşamaz (NAT). İnternetten erişilen kurulumu başka bir cihazdan, ör. mobil veriyle telefondan kontrol edin.
-
-Kurulum sanal makinenin içindedir; yönetim komutları bu bilgisayardan şöyle çalışır:
+*(Not: `.env`, veritabanı ve yedekler yalnızca Yönetici ve SYSTEM erişimine açıktır; bu yüzden aşağıdaki yönetim komutları PowerShell **Yönetici olarak çalıştır** ile açıldığında çalışır. Başlat Menüsü'ndeki "SparTask'ı Aç" kısayolu tüm kullanıcılar için yönetici yetkisi gerekmeden çalışır.)*
 
 ```powershell
-C:\ProgramData\SparTask\spartask-deploy\spartaskctl.exe hyperv ssh -- sudo /opt/spartask/spartaskctl -dir /opt/spartask status
-C:\ProgramData\SparTask\spartask-deploy\spartaskctl.exe hyperv ssh    # sanal makinede komut satırı
+& "C:\Program Files\SparTask\spartaskctl.exe" -dir "C:\ProgramData\SparTask" status
+& "C:\Program Files\SparTask\spartaskctl.exe" -dir "C:\ProgramData\SparTask" logs api
+& "C:\Program Files\SparTask\spartaskctl.exe" -dir "C:\ProgramData\SparTask" backup
+& "C:\Program Files\SparTask\spartaskctl.exe" -dir "C:\ProgramData\SparTask" restart
+& "C:\Program Files\SparTask\spartaskctl.exe" -dir "C:\ProgramData\SparTask" license show
 ```
 
-Bu belgedeki diğer komutlar sanal makinenin içinde aynen çalışır.
+**Güncellemek:** Yeni sürümün `SparTask-Setup.exe` dosyasını indirip çalıştırmanız yeterlidir. Sihirbaz mevcut kurulumu otomatik algılar, şifreli yedek alır, servisi durdurup dosyaları günceller, veritabanı geçişlerini (`migrate`) uygular ve servisi yeniden başlatır.
 
-Kurulum sürerken PowerShell penceresine tıklamanız işi durdurmaz; komut pencerenin seçim modunu (QuickEdit) kurulum boyunca kapatır.
-
-**Kaldırmak:** Önce saklamak istediğiniz yedekleri sanal makineden alın, sonra yönetici PowerShell'inde:
-
-```powershell
-C:\ProgramData\SparTask\spartask-deploy\spartaskctl.exe hyperv uninstall
-```
-
-Komut onay ister; sanal makineyi tüm verisiyle, ağını, yönlendirilen portları ve güvenlik duvarı kuralını siler. Sonunda `C:\ProgramData\SparTask` klasörünü elle silebilirsiniz.
+**Kaldırmak:** Windows **Ayarlar → Uygulamalar → SparTask → Kaldır** yolunu kullanın. Kaldırıcı servisi, zamanlanmış yedek görevini ve güvenlik duvarı kuralını siler; `C:\ProgramData\SparTask` içindeki veri ve yedeklerinizi silmek isteyip istemediğinizi ayrıca sorar.
 
 ## 3. Kurulumu kontrol edin
 
@@ -264,8 +249,6 @@ sudo BACKUP_ENCRYPTION_KEY=<şifre yöneticisindeki değer> ./spartaskctl restor
 
 Geri yükleme bitince SparTask kendiliğinden başlar.
 
-Hyper-V'nin sanal makine yedeği SparTask yedeğinin yerine geçmez; tutarlı yedek `spartaskctl backup`'tır.
-
 ## Şirket ağındaki sistemlere bağlanmak
 
 Güvenlik için firmaların süreçleri varsayılan olarak özel ağlara (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) bağlanamaz. Süreçleriniz şirket ağındaki bir veritabanına, e-posta sunucusuna ya da servise bağlanacaksa `.env`'e şunlardan birini yazıp `sudo ./spartaskctl restart` çalıştırın:
@@ -308,7 +291,7 @@ Lisans `.env`'deki `SPARTASK_INSTALLATION_KEY`'e bağlıdır. `.env` kaybolursa 
 
 | Dosya | Görevi |
 |---|---|
-| `install.sh`, `install.ps1` | Tek komutla kurulum (Linux, Windows) |
+| `install.sh`, `windows/SparTask.iss` | Tek komutla Linux kurulumu ve Windows Next → Next `.exe` kurulum paketi |
 | `spartaskctl` | Kurulum ve işletim aracı (`install`, `update`, `backup`, `restore`, `status`, `logs`, `config`, `license`) |
 | `compose.yml` | SparTask'ın servisleri: Caddy (HTTPS), PostgreSQL, NATS, `migrate`, API ve web arayüzü, worker, scheduler |
 | `compose.customer-db.yml` | İsteğe bağlı (yalnız SaaS): canlı demo ve yönetilen firma veritabanları için ayrı ağda ayrı PostgreSQL (`customer-db`). `COMPOSE_FILE`'a eklenerek açılır; ayarlar `.env.example`'da "Canlı demo" bölümünde. `spartaskctl backup` bu sunucuyu yedeklemez. |

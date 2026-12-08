@@ -40,13 +40,18 @@ func (c *installedConfig) planMCP(s stack) {
 	if !enabled {
 		return
 	}
-	if domain := env.Get("SPARTASK_DOMAIN"); domain != "" {
+	localNative := strings.EqualFold(env.Get("SPARTASK_RUNTIME"), runtimeNative) && nativeMode(env) == nativeModeLocal
+	if localNative {
+		base := nativePublicURL(env)
+		c.deriveMCP("MCP_RESOURCE_URL", base+"/mcp")
+		c.deriveMCP("MCP_JWT_ISSUER", base)
+	} else if domain := env.Get("SPARTASK_DOMAIN"); domain != "" {
 		c.deriveMCP("MCP_RESOURCE_URL", "https://"+domain+"/mcp")
 		c.deriveMCP("MCP_JWT_ISSUER", "https://"+domain)
 	}
 	invalid := len(result.Invalid)
-	checkMCPURL(result, "MCP_RESOURCE_URL", env.Get("MCP_RESOURCE_URL"), "/mcp")
-	checkMCPURL(result, "MCP_JWT_ISSUER", env.Get("MCP_JWT_ISSUER"), "")
+	checkMCPURL(result, "MCP_RESOURCE_URL", env.Get("MCP_RESOURCE_URL"), "/mcp", localNative)
+	checkMCPURL(result, "MCP_JWT_ISSUER", env.Get("MCP_JWT_ISSUER"), "", localNative)
 	if raw := env.Get("MCP_TOKEN_MAX_TTL"); raw != "" {
 		if ttl, err := time.ParseDuration(raw); err != nil || ttl < time.Minute {
 			result.Invalid = append(result.Invalid, "MCP_TOKEN_MAX_TTL: en az 1m olan geçerli bir süre olmalı (ör. 24h, 720h) ya da sınırsız için boş bırakılmalı")
@@ -75,12 +80,13 @@ func (c *installedConfig) deriveMCP(key, value string) {
 	c.envResult.Missing = missing
 }
 
-func checkMCPURL(result *syncResult, key, raw, path string) {
+func checkMCPURL(result *syncResult, key, raw, path string, allowLoopbackHTTP bool) {
 	if raw == "" {
 		return // reported by the template rule
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	loopbackHTTP := allowLoopbackHTTP && u != nil && u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1")
+	if err != nil || (u.Scheme != "https" && !loopbackHTTP) || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		result.Invalid = append(result.Invalid, fmt.Sprintf("%s=%s: https:// ile başlayan, sorgu içermeyen bir adres olmalı", key, raw))
 		return
 	}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"sort"
 	"strings"
 )
@@ -55,6 +56,19 @@ func runDemo(ctx context.Context, s stack, args []string) error {
 			}
 			fmt.Printf("Generated %s in .env. To see them: sudo grep ^%s= .env\n", strings.Join(names, ", "), names[0])
 		}
+	}
+	if isNativeStack(s) {
+		p, err := resolveNativePaths(s, env)
+		if err != nil {
+			return err
+		}
+		cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), "demo", action, "-f", "-")
+		cmd.Dir = p.dataDir
+		cmd.Env = nativeAppEnv(p, env)
+		cmd.Stdin = bytes.NewReader(resolved)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		configureChildProcess(cmd)
+		return cmd.Run()
 	}
 	err = s.composeStream(ctx, bytes.NewReader(resolved), os.Stdout,
 		"exec", "-T", "api", "/app/bin/spartask-admin", "demo", action, "-f", "-")
