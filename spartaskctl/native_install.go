@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -49,10 +50,14 @@ func runNative(ctx context.Context, s stack, args []string) error {
 	switch args[0] {
 	case "install":
 		defer disableQuickEdit()()
-		return runNativeInstall(ctx, s, args[1:])
+		return withNativeInstallLog(ctx, s, "install", func() error {
+			return runNativeInstall(ctx, s, args[1:])
+		})
 	case "upgrade":
 		defer disableQuickEdit()()
-		return runNativeUpgrade(ctx, s, args[1:])
+		return withNativeInstallLog(ctx, s, "upgrade", func() error {
+			return runNativeUpgrade(ctx, s, args[1:])
+		})
 	case "uninstall":
 		return runNativeUninstall(ctx, s, args[1:])
 	case "start":
@@ -108,6 +113,135 @@ func parseNativeInstallFlags(args []string) (nativeInstallOptions, error) {
 		o.version = "1.0.0"
 	}
 	return o, nil
+}
+
+// lockNativeLogDirs applies production ACLs to the data root and logs folder before writing
+// install.log. Tests override this hook so non-admin Windows test runs do not lock t.TempDir().
+var lockNativeLogDirs = func(ctx context.Context, rootDir, logsDir string) {
+	if err := restrictNativeRootACL(ctx, rootDir); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: restrict root ACL before logging: %v\n", err)
+	}
+	if err := restrictNativeDirACL(ctx, logsDir); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: restrict logs ACL before logging: %v\n", err)
+	}
+}
+
+// withNativeInstallLog tees stdout, stderr and the final error of native install/upgrade into
+// <dataDir>\logs\install.log so GUI installers (Inno Setup) and operators can inspect the exact
+// cause of any failure even when spartaskctl runs without a visible console window.
+func withNativeInstallLog(ctx context.Context, s stack, action string, fn func() error) error {
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: create data dir for install log %s: %v\n", s.dir, err)
+		return fn()
+	}
+	logsDir := filepath.Join(s.dir, "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: create logs dir for install log %s: %v\n", logsDir, err)
+		return fn()
+	}
+	lockNativeLogDirs(ctx, s.dir, logsDir)
+	logPath := filepath.Join(logsDir, "install.log")
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: open install log %s: %v\n", logPath, err)
+		return fn()
+	}
+	defer func() {
+		if closeErr := logFile.Close(); closeErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: close %s: %v\n", logPath, closeErr)
+		}
+	}()
+
+	var logMu sync.Mutex
+	writeLog := func(b []byte) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		if _, wErr := logFile.Write(b); wErr != nil {
+			// Best effort: console still receives output.
+			return
+		}
+	}
+	writeLog([]byte(fmt.Sprintf("\n=== %s spartaskctl native %s ===\n", time.Now().Format(time.RFC3339), action)))
+
+	origOut, origErr := os.Stdout, os.Stderr
+	outR, outW, outPipeErr := os.Pipe()
+	errR, errW, errPipeErr := os.Pipe()
+	if outPipeErr != nil || errPipeErr != nil {
+		for _, f := range []*os.File{outR, outW, errR, errW} {
+			if f != nil {
+				if closeErr := f.Close(); closeErr != nil {
+					fmt.Fprintf(origErr, "warning: close pipe: %v\n", closeErr)
+				}
+			}
+		}
+		runErr := fn()
+		if runErr != nil {
+			writeInstallErrorSummary(writeLog, runErr)
+		}
+		return runErr
+	}
+
+	os.Stdout, os.Stderr = outW, errW
+	var wg sync.WaitGroup
+	pump := func(r *os.File, orig *os.File) {
+		defer wg.Done()
+		buf := make([]byte, 4096)
+		for {
+			n, rErr := r.Read(buf)
+			if n > 0 {
+				chunk := buf[:n]
+				writeLog(chunk)
+				if orig != nil {
+					if _, wErr := orig.Write(chunk); wErr != nil {
+						// Hidden GUI runs (SW_HIDE) have no console handle; stop retrying the console,
+						// install.log already received chunk.
+						orig = nil
+					}
+				}
+			}
+			if rErr != nil {
+				return
+			}
+		}
+	}
+	wg.Add(2)
+	go pump(outR, origOut)
+	go pump(errR, origErr)
+
+	runErr := fn()
+
+	os.Stdout, os.Stderr = origOut, origErr
+	for _, f := range []*os.File{outW, errW} {
+		if closeErr := f.Close(); closeErr != nil {
+			fmt.Fprintf(origErr, "warning: close pipe writer: %v\n", closeErr)
+		}
+	}
+	wg.Wait()
+	for _, f := range []*os.File{outR, errR} {
+		if closeErr := f.Close(); closeErr != nil {
+			fmt.Fprintf(origErr, "warning: close pipe reader: %v\n", closeErr)
+		}
+	}
+
+	if runErr != nil {
+		writeInstallErrorSummary(writeLog, runErr)
+	} else {
+		writeLog([]byte(fmt.Sprintf("=== %s native %s completed ===\n", time.Now().Format(time.RFC3339), action)))
+	}
+	return runErr
+}
+
+func writeInstallErrorSummary(writeLog func([]byte), err error) {
+	msg := strings.TrimSpace(err.Error())
+	if msg == "" {
+		return
+	}
+	firstLine, rest, hasMore := strings.Cut(msg, "\n")
+	if hasMore && strings.TrimSpace(rest) != "" {
+		writeLog([]byte(msg + "\n"))
+	}
+	// Final single-line ERROR: entry is read by SparTask.iss for the user-facing error dialog.
+	writeLog([]byte("ERROR: " + strings.TrimSpace(firstLine) + "\n"))
 }
 
 func saveNativeEnv(ctx context.Context, path string, env *envFile) error {
