@@ -490,12 +490,20 @@ func stopNativePostgres(ctx context.Context, p nativePaths) error {
 	return nil
 }
 
+// isNativePostgresReady probes PostgreSQL with an authenticated `SELECT 1` via psql rather than
+// pg_isready: libpq's PQping drops the connection during scram-sha-256 negotiation without sending
+// a password, which leaves spurious "FATAL: password authentication failed" lines in postgres.log.
 func isNativePostgresReady(ctx context.Context, p nativePaths, env *envFile) bool {
-	cmd := exec.CommandContext(ctx, p.pgBin("pg_isready"),
+	cmd := exec.CommandContext(ctx, p.pgBin("psql"),
 		"-h", "127.0.0.1",
 		"-p", strconv.Itoa(nativePGPort(env)),
 		"-U", envOr(env, "DB_USER", "spartask"),
 		"-d", "postgres",
+		"-tAc", "SELECT 1",
+	)
+	cmd.Env = append(os.Environ(),
+		"PGPASSWORD="+env.Get("DB_PASSWORD"),
+		"PGCONNECT_TIMEOUT=3",
 	)
 	configureChildProcess(cmd)
 	return cmd.Run() == nil
