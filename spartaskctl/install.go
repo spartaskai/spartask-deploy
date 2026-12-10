@@ -39,6 +39,9 @@ type installOptions struct {
 	licenseServer string
 	companyID     string
 	admin         adminAccount
+	// Browser-based first-run setup (/setup?token=...) without embedding passwords in scripts/cloud-init.
+	webSetup  bool
+	acmeEmail string
 }
 
 func parseInstallFlags(args []string) (installOptions, error) {
@@ -63,8 +66,16 @@ func parseInstallFlags(args []string) (installOptions, error) {
 	fs.StringVar(&o.admin.email, "admin-email", "", "with -activation: the administrator's e-mail address (also Let's Encrypt's contact)")
 	fs.StringVar(&o.admin.name, "admin-name", "", "with -activation: the administrator's full name")
 	fs.StringVar(&o.companyID, "company-id", "", "with -activation: the company's address id (default: made from its name)")
+	fs.BoolVar(&o.webSetup, "web-setup", false, "skip activation/admin prompts and complete initial setup in the browser via a one-time setup token")
+	fs.StringVar(&o.acmeEmail, "acme-email", "", "with -web-setup and -tls acme: Let's Encrypt contact e-mail address")
 	err := fs.Parse(args)
-	return o, err
+	if err != nil {
+		return o, err
+	}
+	if o.webSetup && strings.TrimSpace(o.activation) != "" {
+		return o, errors.New("-web-setup cannot be combined with -activation")
+	}
+	return o, nil
 }
 
 func runInstall(ctx context.Context, s stack, args []string) error {
@@ -265,7 +276,39 @@ func askInstallOptions(p *prompter, o *installOptions) error {
 	if !versionPattern.MatchString(o.version) {
 		return fmt.Errorf("invalid version %q, e.g. 1.0.0", o.version)
 	}
-	if o.activation != "" {
+	if o.webSetup {
+		if o.licenseServer == "" {
+			o.licenseServer = defaultNativeLicenseServer
+		}
+		if o.licenseServer, err = licenseServerURL(o.licenseServer); err != nil {
+			return err
+		}
+		if o.domain, err = p.ask("Domain (e.g. spartask.company.com)", o.domain, true); err != nil {
+			return err
+		}
+		o.domain = strings.ToLower(strings.TrimSpace(o.domain))
+		if !domainPattern.MatchString(o.domain) {
+			return fmt.Errorf("invalid domain %q (no scheme, no port), e.g. spartask.company.com", o.domain)
+		}
+		if o.tls == "" {
+			if o.certFile != "" || o.keyFile != "" {
+				o.tls = tlsFiles
+			} else {
+				o.tls = tlsACME
+			}
+		}
+		switch o.tls {
+		case tlsACME:
+			if o.acmeEmail == "" {
+				if o.acmeEmail, err = p.ask("Let's Encrypt contact e-mail", "", true); err != nil {
+					return err
+				}
+			}
+		case tlsFiles, tlsInternal:
+		default:
+			return fmt.Errorf(`with -web-setup, -tls must be "acme", "files" or "internal"`)
+		}
+	} else if o.activation != "" {
 		if err := askActivation(p, o); err != nil {
 			return err
 		}
@@ -387,12 +430,28 @@ func buildEnv(s stack, o installOptions) (*envFile, *envFile, error) {
 	case tlsInternal:
 		env.Set("SPARTASK_TLS", tlsInternal)
 	case tlsACME:
-		env.Set("SPARTASK_TLS", o.admin.email)
+		contact := o.admin.email
+		if contact == "" {
+			contact = o.acmeEmail
+		}
+		env.Set("SPARTASK_TLS", contact)
 	default:
 		env.Set("SPARTASK_TLS", certificateFilesValue)
 	}
 	// An activated installation learns its address from the activation (activate).
 	env.Set("SPARTASK_DOMAIN", o.domain)
+	if o.webSetup {
+		setupToken, err := randomHex(32)
+		if err != nil {
+			return nil, nil, fmt.Errorf("generate setup token: %w", err)
+		}
+		env.Set("SPARTASK_SETUP_TOKEN", setupToken)
+		env.Set("SPARTASK_LICENSE_SERVER", o.licenseServer)
+		env.Set("SPARTASK_DEPLOYMENT_MODE", "onprem")
+		env.Set("SPARTASK_SIGNUP_MODE", "closed")
+		env.Set("SPARTASK_SITES", o.domain)
+		env.Set("SPARTASK_EGRESS_ALLOW_PRIVATE", "true")
+	}
 	if o.cloudflare {
 		env.Set("CADDY_TRUSTED_PROXIES", cloudflareTrustedProxies())
 	}
@@ -520,6 +579,11 @@ func printInstallSummary(env *envFile, company *companyState) {
 		return
 	}
 	domain := env.Get("SPARTASK_DOMAIN")
+	if tok := strings.TrimSpace(env.Get("SPARTASK_SETUP_TOKEN")); tok != "" {
+		fmt.Printf("\nSparTask %s is running: https://%s\n", env.Get("SPARTASK_VERSION"), domain)
+		fmt.Printf("Complete initial setup in your browser (one-time link):\n  https://%s/setup?token=%s\n", domain, tok)
+		return
+	}
 	marketplace := scopeOf(env).marketplace
 	fmt.Printf("\nSparTask %s is running: https://%s (companies: https://<company>.%s)\n", env.Get("SPARTASK_VERSION"), domain, domain)
 	if marketplace {

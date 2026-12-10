@@ -3,8 +3,9 @@
 SparTask'ı kendi sunucunuza kurmak ve işletmek için gereken her şey bu depodadır. Kurulum tek komuttur; komut önce sunucunuzu denetler, sonra SparTask'ı Docker ile kurar, lisansını alır ve firmanızı yöneticisiyle birlikte açar.
 
 - [Başlamadan önce](#başlamadan-önce)
+- [Müşteri Kurulum Kılavuzu](docs/MUSTERI_KURULUM_KILAVUZU.md) · [Bulut / VPS için `cloud-init.yaml`](cloud-init.yaml)
 - [1. Aktivasyon kodunu alın](#1-aktivasyon-kodunu-alın)
-- [2. Kurun](#2-kurun): [Linux sunucu](#linux-sunucu) · [Windows Server](#windows-server)
+- [2. Kurun](#2-kurun): [Linux sunucu](#linux-sunucu) · [Windows (Sunucu veya Kişisel PC)](#windows-sunucu-veya-kişisel-pc)
 - [3. Kurulumu kontrol edin](#3-kurulumu-kontrol-edin)
 - [4. Teslim almadan önce](#4-teslim-almadan-önce)
 - [Günlük işletim](#günlük-işletim) · [Güncelleme](#güncelleme) · [Yedek ve geri yükleme](#yedek-ve-geri-yükleme)

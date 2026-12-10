@@ -38,8 +38,9 @@ const (
 	winErrServiceNotActive       = 1062
 	winErrServiceMarkedForDelete = 1072
 
-	winFirewallRuleName = "SparTask-Web"
-	winBackupTaskName   = "SparTask Daily Backup"
+	winFirewallRuleName         = "SparTask-Web"
+	winFirewallLocalLANRuleName = "SparTask-Local-LAN"
+	winBackupTaskName           = "SparTask Daily Backup"
 )
 
 var (
@@ -389,8 +390,104 @@ func winFirewallAllowWeb(ctx context.Context) error {
 }
 
 func winFirewallRemoveWeb(ctx context.Context) error {
+	return winFirewallRemoveRule(ctx, winFirewallRuleName)
+}
+
+// winFirewallAllowLocalLAN opens the local-mode HTTP port strictly on the Windows Private network
+// profile (office/home Wi-Fi) and only for peers on the local subnet, never on Public networks.
+func winFirewallAllowLocalLAN(ctx context.Context, port int) error {
+	if err := winFirewallRemoveLocalLAN(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: clean previous LAN firewall rule: %v\n", err)
+	}
+	cmd := exec.CommandContext(ctx, "netsh.exe", "advfirewall", "firewall", "add", "rule",
+		"name="+winFirewallLocalLANRuleName,
+		"dir=in",
+		"action=allow",
+		"protocol=TCP",
+		fmt.Sprintf("localport=%d", port),
+		"profile=private",
+		"remoteip=LocalSubnet",
+	)
+	configureChildProcess(cmd)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("add private LAN firewall rule: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// winWarnIfPublicNetworkProfile warns the operator if Windows currently classifies the active
+// network as Public (in which case the Private-only firewall rule blocks LAN phones).
+func winWarnIfPublicNetworkProfile(ctx context.Context) {
+	cmd := exec.CommandContext(ctx, "netsh.exe", "advfirewall", "show", "currentprofile")
+	configureChildProcess(cmd)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return
+	}
+	text := strings.ToLower(string(out))
+	if strings.Contains(text, "public profile") && !strings.Contains(text, "private profile") && !strings.Contains(text, "domain profile") {
+		fmt.Fprintln(os.Stderr, "WARNING: Windows network profile is currently 'Public'. The LAN firewall rule only allows 'Private' networks.")
+		fmt.Fprintln(os.Stderr, "         Switch your Wi-Fi / Ethernet network profile to 'Private' in Windows Settings so phones on the same Wi-Fi can connect.")
+	}
+}
+
+type winMemoryStatusEx struct {
+	Length               uint32
+	MemoryLoad           uint32
+	TotalPhys            uint64
+	AvailPhys            uint64
+	TotalPageFile        uint64
+	AvailPageFile        uint64
+	TotalVirtual         uint64
+	AvailVirtual         uint64
+	AvailExtendedVirtual uint64
+}
+
+// winSystemMemoryBytes returns total physical RAM in bytes via GlobalMemoryStatusEx.
+func winSystemMemoryBytes() (uint64, error) {
+	var st winMemoryStatusEx
+	st.Length = uint32(unsafe.Sizeof(st))
+	k32 := syscall.NewLazyDLL("kernel32.dll")
+	proc := k32.NewProc("GlobalMemoryStatusEx")
+	r1, _, err := proc.Call(uintptr(unsafe.Pointer(&st)))
+	if r1 == 0 {
+		return 0, fmt.Errorf("GlobalMemoryStatusEx: %w", err)
+	}
+	return st.TotalPhys, nil
+}
+
+// winFreeDiskBytes returns available free bytes on the volume containing dir via GetDiskFreeSpaceExW.
+func winFreeDiskBytes(dir string) (uint64, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		// Fallback to volume root or parent if dir cannot be created yet.
+		dir = "."
+	}
+	p, err := syscall.UTF16PtrFromString(dir)
+	if err != nil {
+		return 0, err
+	}
+	var freeAvail, totalBytes, totalFree uint64
+	k32 := syscall.NewLazyDLL("kernel32.dll")
+	proc := k32.NewProc("GetDiskFreeSpaceExW")
+	r1, _, callErr := proc.Call(
+		uintptr(unsafe.Pointer(p)),
+		uintptr(unsafe.Pointer(&freeAvail)),
+		uintptr(unsafe.Pointer(&totalBytes)),
+		uintptr(unsafe.Pointer(&totalFree)),
+	)
+	if r1 == 0 {
+		return 0, fmt.Errorf("GetDiskFreeSpaceExW(%s): %w", dir, callErr)
+	}
+	return freeAvail, nil
+}
+
+func winFirewallRemoveLocalLAN(ctx context.Context) error {
+	return winFirewallRemoveRule(ctx, winFirewallLocalLANRuleName)
+}
+
+func winFirewallRemoveRule(ctx context.Context, name string) error {
 	cmd := exec.CommandContext(ctx, "netsh.exe", "advfirewall", "firewall", "delete", "rule",
-		"name="+winFirewallRuleName,
+		"name="+name,
 	)
 	configureChildProcess(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -398,7 +495,7 @@ func winFirewallRemoveWeb(ctx context.Context) error {
 		if exitCodeOf(err) == 1 {
 			return nil
 		}
-		return fmt.Errorf("delete firewall rule: %w: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("delete firewall rule %s: %w: %s", name, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

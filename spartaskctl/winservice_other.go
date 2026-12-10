@@ -57,8 +57,13 @@ func winServiceState(ctx context.Context) (string, error) {
 	return "", errors.New("Windows service management runs on Windows only")
 }
 
-func winFirewallAllowWeb(ctx context.Context) error               { return nil }
-func winFirewallRemoveWeb(ctx context.Context) error              { return nil }
+func winFirewallAllowWeb(ctx context.Context) error           { return nil }
+func winFirewallRemoveWeb(ctx context.Context) error          { return nil }
+func winFirewallAllowLocalLAN(ctx context.Context, _ int) error { return nil }
+func winFirewallRemoveLocalLAN(ctx context.Context) error     { return nil }
+func winWarnIfPublicNetworkProfile(ctx context.Context)       {}
+func winSystemMemoryBytes() (uint64, error)                   { return 0, nil }
+func winFreeDiskBytes(_ string) (uint64, error)               { return 0, nil }
 func winBackupTaskInstall(ctx context.Context, _, _ string) error { return nil }
 func winBackupTaskRemove(ctx context.Context) error               { return nil }
 func restrictNativeRootACL(ctx context.Context, _ string) error   { return nil }

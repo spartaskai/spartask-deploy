@@ -3,10 +3,12 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -15,6 +17,7 @@ const (
 	runtimeNative     = "native"
 	nativeModeServer  = "server"
 	nativeModeLocal   = "local"
+	nativeModeAuto    = "auto"
 	nativeServiceName = "SparTask"
 
 	defaultNativePGPort        = 54329
@@ -111,10 +114,127 @@ func (p nativePaths) logPath(service string) string {
 }
 
 func nativeMode(env *envFile) string {
-	if strings.EqualFold(strings.TrimSpace(env.Get("SPARTASK_NATIVE_MODE")), nativeModeLocal) {
+	switch strings.ToLower(strings.TrimSpace(env.Get("SPARTASK_NATIVE_MODE"))) {
+	case nativeModeLocal:
 		return nativeModeLocal
+	case nativeModeAuto:
+		return nativeModeAuto
+	default:
+		return nativeModeServer
 	}
-	return nativeModeServer
+}
+
+func nativeLocalLAN(env *envFile) bool {
+	return strings.EqualFold(strings.TrimSpace(env.Get("SPARTASK_LOCAL_LAN")), "true")
+}
+
+// isVirtualOrTunnelInterface filters out Hyper-V, WSL, Docker, VM and VPN tunnel adapters so
+// LAN QR codes never advertise unreachable 172.x / tunnel addresses ahead of the real Wi-Fi/Ethernet IP.
+func isVirtualOrTunnelInterface(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if n == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"vethernet", "hyper-v", "wsl",
+		"docker", "podman", "veth", "br-", "cni", "flannel", "kube",
+		"vmware", "vmnet", "virtualbox", "vbox", "virbr",
+		"tailscale", "wireguard", "zerotier", "openvpn", "wintun", "nordlynx", "proton", "anyconnect", "forti",
+		"utun", "teredo", "isatap", "loopback",
+	} {
+		if strings.Contains(n, marker) {
+			return true
+		}
+	}
+	for _, prefix := range []string{"wg", "tun", "tap", "zt", "ts"} {
+		if n == prefix || (strings.HasPrefix(n, prefix) && len(n) > len(prefix) && n[len(prefix)] >= '0' && n[len(prefix)] <= '9') {
+			return true
+		}
+	}
+	return false
+}
+
+// privateIPv4Priority prefers typical office/home LAN subnets (192.168/16, 10/8) over 172.16/12
+// which is frequently used by container and VM bridges.
+func privateIPv4Priority(ip string) int {
+	switch {
+	case strings.HasPrefix(ip, "192.168."):
+		return 0
+	case strings.HasPrefix(ip, "10."):
+		return 1
+	default:
+		return 2
+	}
+}
+
+// detectPrivateLANIPv4s returns non-loopback private IPv4 addresses on active physical network
+// interfaces (e.g. 192.168.1.25), filtering out Hyper-V/WSL/Docker/VPN virtual adapters and
+// ordering typical office LAN subnets first.
+func detectPrivateLANIPv4s() []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var ips []string
+	seen := map[string]bool{}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || iface.Flags&net.FlagPointToPoint != 0 {
+			continue
+		}
+		if isVirtualOrTunnelInterface(iface.Name) {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			var ip net.IP
+			switch v := addr.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if ip == nil {
+				continue
+			}
+			v4 := ip.To4()
+			if v4 == nil || v4.IsLoopback() || v4.IsLinkLocalUnicast() || !v4.IsPrivate() {
+				continue
+			}
+			s := v4.String()
+			if !seen[s] {
+				seen[s] = true
+				ips = append(ips, s)
+			}
+		}
+	}
+	sort.Slice(ips, func(i, j int) bool {
+		pi, pj := privateIPv4Priority(ips[i]), privateIPv4Priority(ips[j])
+		if pi != pj {
+			return pi < pj
+		}
+		return ips[i] < ips[j]
+	})
+	return ips
+}
+
+func nativeLANURLs(env *envFile) []string {
+	if nativeMode(env) != nativeModeLocal || !nativeLocalLAN(env) {
+		return nil
+	}
+	port := nativeAPIPort(env)
+	ips := detectPrivateLANIPv4s()
+	urls := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		if port == 80 {
+			urls = append(urls, "http://"+ip)
+		} else {
+			urls = append(urls, fmt.Sprintf("http://%s:%d", ip, port))
+		}
+	}
+	return urls
 }
 
 func nativeIntSetting(env *envFile, key string, def int) int {
@@ -189,7 +309,20 @@ func nativeAppEnv(p nativePaths, env *envFile) []string {
 	merged["NATS_URL"] = fmt.Sprintf("nats://127.0.0.1:%d", nativeNATSPort(env))
 	merged["STORAGE_BASE_DIR"] = filepath.Join(p.storageDir(), "tenants")
 	merged["SPARTASK_DOWNLOADS_DIR"] = p.downloadsDir()
-	merged["SPARTASK_LISTEN_ADDR"] = fmt.Sprintf("127.0.0.1:%d", apiPort)
+	listenHost := "127.0.0.1"
+	if mode == nativeModeLocal && nativeLocalLAN(env) {
+		listenHost = "0.0.0.0"
+		if lanURLs := nativeLANURLs(env); len(lanURLs) > 0 {
+			merged["SPARTASK_LAN_ADDRESSES"] = strings.Join(lanURLs, ",")
+		}
+	} else {
+		delete(merged, "SPARTASK_LAN_ADDRESSES")
+	}
+	merged["SPARTASK_LISTEN_ADDR"] = fmt.Sprintf("%s:%d", listenHost, apiPort)
+	merged["SPARTASK_DEPLOYMENT_MODE"] = "onprem"
+	if strings.TrimSpace(env.Get("SPARTASK_SETUP_TOKEN")) != "" {
+		merged["SPARTASK_ENV_FILE"] = filepath.Join(p.dataDir, ".env")
+	}
 	merged["SPARTASK_SHUTDOWN_ON_STDIN_EOF"] = "true"
 	merged["SPARTASK_TRUSTED_PROXY_CIDRS"] = "127.0.0.1/32"
 	merged["SPARTASK_PLATFORM_CIDRS"] = "127.0.0.1/32"

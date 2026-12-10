@@ -45,6 +45,165 @@ func nativeRestart(ctx context.Context, s stack) error {
 	return waitNativeHealth(ctx, nativeAPIPort(env), 3*time.Minute)
 }
 
+const (
+	minNativePreflightRAMBytes  uint64 = 2 << 30 // 2 GiB hard minimum
+	recNativePreflightRAMBytes  uint64 = 4 << 30 // 4 GiB recommended
+	minNativePreflightDiskBytes uint64 = 2 << 30 // 2 GiB hard minimum
+	recNativePreflightDiskBytes uint64 = 10 << 30
+	maxClockSkewWarning                = 10 * time.Minute
+)
+
+func runNativePreflight(ctx context.Context, s stack, args []string) error {
+	fs := flag.NewFlagSet("native preflight", flag.ContinueOnError)
+	mode := fs.String("mode", nativeModeLocal, `deployment mode: "local" or "server"`)
+	port := fs.Int("port", defaultNativeLocalAPIPort, "HTTP port for local mode")
+	lan := fs.Bool("lan", false, "check Windows network profile for private LAN access")
+	licenseServer := fs.String("license-server", defaultNativeLicenseServer, "license server URL to check reachability and clock skew (empty to skip)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	m := strings.ToLower(strings.TrimSpace(*mode))
+	if m != nativeModeLocal && m != nativeModeServer {
+		return fmt.Errorf(`-mode must be "local" or "server" (got %q)`, *mode)
+	}
+	if *port < 1 || *port > 65535 {
+		return fmt.Errorf("-port must be between 1 and 65535 (got %d)", *port)
+	}
+	if ram, err := winSystemMemoryBytes(); err == nil && ram > 0 {
+		if ram < minNativePreflightRAMBytes {
+			return fmt.Errorf("insufficient RAM: %.1f GB detected (at least 2 GB required, 4 GB recommended)", float64(ram)/(1<<30))
+		}
+		if ram < recNativePreflightRAMBytes {
+			fmt.Fprintf(os.Stderr, "warning: %.1f GB RAM detected (4 GB recommended for smooth operation)\n", float64(ram)/(1<<30))
+		}
+	}
+	if freeDisk, err := winFreeDiskBytes(s.dir); err == nil && freeDisk > 0 {
+		if freeDisk < minNativePreflightDiskBytes {
+			return fmt.Errorf("insufficient free disk space in %s: %.1f GB available (at least 2 GB required)", s.dir, float64(freeDisk)/(1<<30))
+		}
+		if freeDisk < recNativePreflightDiskBytes {
+			fmt.Fprintf(os.Stderr, "warning: %.1f GB free disk space in %s (10 GB recommended)\n", float64(freeDisk)/(1<<30), s.dir)
+		}
+	}
+	if err := checkNativeBasePorts(m); err != nil {
+		return err
+	}
+	if m == nativeModeLocal {
+		if err := checkPortFree(fmt.Sprintf("127.0.0.1:%d", *port)); err != nil {
+			return fmt.Errorf("port %d is already in use: %w", *port, err)
+		}
+		if *lan {
+			winWarnIfPublicNetworkProfile(ctx)
+		}
+	}
+	if srv := strings.TrimSpace(*licenseServer); srv != "" {
+		if warn := checkLicenseServerAndClock(ctx, srv, time.Now().UTC()); warn != "" {
+			fmt.Fprintf(os.Stderr, "warning: %s\n", warn)
+		}
+	}
+	fmt.Println("Preflight checks passed.")
+	return nil
+}
+
+// checkLicenseServerAndClock probes the license server with a short HEAD request to verify
+// outbound HTTPS connectivity and compare the machine clock against the server's HTTP Date header.
+// Returns a non-empty warning message (never blocks offline/air-gapped installations).
+func checkLicenseServerAndClock(ctx context.Context, serverURL string, now time.Time) string {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodHead, strings.TrimRight(serverURL, "/")+"/health", nil)
+	if err != nil {
+		return fmt.Sprintf("invalid license server URL %q: %v", serverURL, err)
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Sprintf("could not reach license server %s (offline install still works with manual code): %v", serverURL, err)
+	}
+	defer resp.Body.Close()
+	if dateHdr := strings.TrimSpace(resp.Header.Get("Date")); dateHdr != "" {
+		if srvTime, parseErr := http.ParseTime(dateHdr); parseErr == nil {
+			skew := now.Sub(srvTime)
+			if skew < 0 {
+				skew = -skew
+			}
+			if skew > maxClockSkewWarning {
+				return fmt.Sprintf("system clock differs from %s by %s; enable automatic NTP time sync to avoid license errors", serverURL, skew.Round(time.Second))
+			}
+		}
+	}
+	return ""
+}
+
+func runNativeLAN(ctx context.Context, s stack, args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: spartaskctl [-dir DIR] native lan enable|disable|status")
+	}
+	env, err := loadInstalledEnv(s)
+	if err != nil {
+		return err
+	}
+	if nativeMode(env) != nativeModeLocal {
+		return errors.New("native lan applies only to local (localhost) mode; server mode already serves via HTTPS on ports 80/443")
+	}
+	switch strings.ToLower(strings.TrimSpace(args[0])) {
+	case "status":
+		if !nativeLocalLAN(env) {
+			fmt.Println("LAN access: disabled (127.0.0.1 only)")
+			return nil
+		}
+		fmt.Println("LAN access: enabled (0.0.0.0, Private Windows Firewall profile, LocalSubnet)")
+		for _, u := range nativeLANURLs(env) {
+			fmt.Printf("  %s\n", u)
+		}
+		return nil
+	case "enable":
+		env.Set("SPARTASK_LOCAL_LAN", "true")
+		if err := saveNativeEnv(ctx, s.path(".env"), env); err != nil {
+			return err
+		}
+		if err := winFirewallAllowLocalLAN(ctx, nativeAPIPort(env)); err != nil {
+			return err
+		}
+		winWarnIfPublicNetworkProfile(ctx)
+		state, err := winServiceState(ctx)
+		if err != nil {
+			return fmt.Errorf("query service state after enabling LAN: %w", err)
+		}
+		if state == "RUNNING" {
+			if err := nativeRestart(ctx, s); err != nil {
+				return err
+			}
+		}
+		fmt.Println("LAN access enabled (Private network profile, LocalSubnet only).")
+		for _, u := range nativeLANURLs(env) {
+			fmt.Printf("  Mobile / Office Wi-Fi: %s\n", u)
+		}
+		return nil
+	case "disable":
+		env.Set("SPARTASK_LOCAL_LAN", "false")
+		if err := saveNativeEnv(ctx, s.path(".env"), env); err != nil {
+			return err
+		}
+		if err := winFirewallRemoveLocalLAN(ctx); err != nil {
+			return err
+		}
+		state, err := winServiceState(ctx)
+		if err != nil {
+			return fmt.Errorf("query service state after disabling LAN: %w", err)
+		}
+		if state == "RUNNING" {
+			if err := nativeRestart(ctx, s); err != nil {
+				return err
+			}
+		}
+		fmt.Println("LAN access disabled (127.0.0.1 only).")
+		return nil
+	default:
+		return errors.New("usage: spartaskctl [-dir DIR] native lan enable|disable|status")
+	}
+}
+
 func nativeStatus(ctx context.Context, s stack) error {
 	env, err := loadInstalledEnv(s)
 	if err != nil {
@@ -62,6 +221,18 @@ func nativeStatus(ctx context.Context, s stack) error {
 	}
 	fmt.Printf("SparTask %s (%s mode, native Windows)\n", env.Get("SPARTASK_VERSION"), nativeMode(env))
 	fmt.Printf("  Address:  %s\n", nativePublicURL(env))
+	if nativeMode(env) == nativeModeLocal {
+		if nativeLocalLAN(env) {
+			lanURLs := nativeLANURLs(env)
+			if len(lanURLs) > 0 {
+				fmt.Printf("  LAN:      enabled (%s)\n", strings.Join(lanURLs, ", "))
+			} else {
+				fmt.Printf("  LAN:      enabled (no active private IPv4 address found)\n")
+			}
+		} else {
+			fmt.Printf("  LAN:      disabled (127.0.0.1 only; enable with `spartaskctl native lan enable`)\n")
+		}
+	}
 	fmt.Printf("  Service:  %s (%s)\n", nativeServiceName, state)
 	fmt.Printf("  Data dir: %s\n", p.dataDir)
 
