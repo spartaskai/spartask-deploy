@@ -1,0 +1,56 @@
+#cloud-config
+# ==============================================================================
+# SparTask Cloud-Init Şablonu (Ubuntu 24.04 LTS, x86_64)
+# ==============================================================================
+# Bu dosya YENİ bir bulut sunucu / VPS (Hetzner, DigitalOcean, Contabo, AWS EC2,
+# Proxmox vb.) oluştururken "User Data / Cloud-Init" alanına yapıştırılır.
+#
+# GÜVENLİK: Bu şablon user-data içine HİÇBİR şifre veya aktivasyon kodu yazmaz.
+# Kurulum `-web-setup` moduyla tek kullanımlık kurulum belirteci üretir; yönetici
+# hesabını, şifreyi ve ücretsiz community-v2 lisansını kurulum bitiminde doğrudan
+# kendi tarayıcınızdan (HTTPS üzerinden) oluşturursunuz.
+#
+# Mevcut bir Linux sunucunuz zaten varsa cloud-init yerine SSH ile bağlanıp
+# şu komutu çalıştırın:
+#   curl -fsSL https://get.spartask.ai | sudo sh -s -- \
+#     -web-setup -domain spartask.firmaniz.com.tr -tls acme -acme-email admin@firmaniz.com.tr
+#
+# Başlamadan önce:
+#   1) Alan adınızın DNS A kaydını sunucunun IP adresine yönlendirin.
+#   2) Sunucu güvenlik duvarında 80/TCP ve 443/TCP portlarının açık olduğundan
+#      emin olun (Let's Encrypt otomatik HTTPS için).
+#   3) Aşağıdaki <...> alanlarını kendi bilgilerinizle değiştirin.
+# ==============================================================================
+
+package_update: true
+packages:
+  - curl
+  - ca-certificates
+
+write_files:
+  - path: /root/spartask-bootstrap.sh
+    permissions: "0700"
+    owner: root:root
+    content: |
+      #!/bin/sh
+      set -eu
+      trap 'rm -f /root/spartask-bootstrap.sh' EXIT
+
+      # --- DOLDURULACAK ALANLAR (gizli bilgi / şifre içermez) ------------------
+      SPARTASK_DOMAIN="<spartask.firmaniz.com.tr>"
+      ACME_EMAIL="<admin@firmaniz.com.tr>"
+      LICENSE_SERVER="https://accounts.spartask.ai"
+      # -------------------------------------------------------------------------
+
+      curl -fsSL https://get.spartask.ai | sh -s -- \
+        -y \
+        -web-setup \
+        -domain "$SPARTASK_DOMAIN" \
+        -tls acme \
+        -acme-email "$ACME_EMAIL" \
+        -license-server "$LICENSE_SERVER"
+
+runcmd:
+  - ["/root/spartask-bootstrap.sh"]
+
+final_message: "SparTask kurulumu tamamlandi. Tarayici kurulum baglantisi icin sunucuda: sudo grep -E 'SPARTASK_DOMAIN|SPARTASK_SETUP_TOKEN' /opt/spartask/.env (veya /var/log/cloud-init-output.log)"

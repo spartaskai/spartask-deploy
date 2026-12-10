@@ -58,6 +58,13 @@ turkish.ModeServer=Windows Sunucu (Kurumsal / Alan Adı + HTTPS 80/443)
 turkish.ModeServerHint=accounts.spartask.ai/onprem adresinde kendi alan adınızla (ör. https://spartask.firmaniz.com.tr) aldığınız kodla çalışır.
 turkish.ModeLocal=Kişisel Bilgisayar / Yerel Deneme (Localhost)
 turkish.ModeLocalHint=Port 80/443 gerekmez; accounts.spartask.ai/onprem adresinde http://localhost:8080 için aldığınız kodla hemen açılır.
+turkish.ModeLocalLanCheck=Aynı Wi-Fi/ofis ağındaki telefon ve bilgisayarlardan erişime izin ver (yalnızca Özel ağ)
+turkish.ModeWebSetupCheck=İlk kurulumu tarayıcıda tamamla (Önerilen — lisans, firma ve yönetici tarayıcıda açılır)
+turkish.NetDomainLabel=Alan Adı (ör. spartask.firmaniz.com.tr):
+turkish.NetAcmeEmailLabel=Let's Encrypt E-posta Adresi (Let's Encrypt seçiliyse):
+turkish.ErrDomainRequired=Sunucu modunda tarayıcı kurulumu için geçerli bir alan adı girin.
+turkish.ErrAcmeEmailRequired=Let's Encrypt sertifikası için geçerli bir e-posta adresi girin.
+turkish.ErrPreflightFailed=Ön denetim başarısız oldu (port çakışması olabilir).%n%nAyrıntı için: C:\ProgramData\SparTask\logs\install.log
 
 turkish.ActTitle=Aktivasyon Kodu
 turkish.ActSubTitle=accounts.spartask.ai/onprem sayfasından aldığınız aktivasyon kodunu yapıştırın.
@@ -70,7 +77,7 @@ turkish.NetSubTitle=Sunucunuzun HTTPS sertifika yöntemini seçin.
 turkish.NetServerDesc=Kullanıcılar sunucunuza nasıl ulaşacak?
 turkish.TlsAcme=Let's Encrypt (Otomatik ücretsiz HTTPS — 80 ve 443 portları internetten açık olmalı)
 turkish.TlsFiles=Şirket Sertifikası (PEM sertifika ve özel anahtar dosyası — şirket ağı / VPN için)
-turkish.TlsInternal=Dahili Sertifika (Caddy yerel CA — kapalı ağ testleri için)
+turkish.TlsInternal=Dahili Sertifika (Caddy yerel CA — kapalı ağ testleri için; kök CA yüklenmeden mobil bağlanmaz)
 turkish.CertFileLabel=Sertifika Dosyası (PEM, tam zincir):
 turkish.KeyFileLabel=Özel Anahtar Dosyası (PEM):
 
@@ -110,6 +117,13 @@ english.ModeServer=Windows Server (Company Domain + HTTPS 80/443)
 english.ModeServerHint=Uses an activation code registered at accounts.spartask.ai/onprem for your domain (e.g. https://spartask.company.com).
 english.ModeLocal=Personal PC / Local Evaluation (Localhost)
 english.ModeLocalHint=No port 80/443 needed; uses an activation code registered for http://localhost:8080.
+english.ModeLocalLanCheck=Allow access from phones and PCs on the same Wi-Fi/office network (Private network only)
+english.ModeWebSetupCheck=Complete initial setup in the browser (Recommended — activate license and create admin in browser)
+english.NetDomainLabel=Domain (e.g. spartask.company.com):
+english.NetAcmeEmailLabel=Let's Encrypt E-mail (when Let's Encrypt is selected):
+english.ErrDomainRequired=Please enter a valid domain name for server browser setup.
+english.ErrAcmeEmailRequired=Please enter a valid e-mail address for Let's Encrypt.
+english.ErrPreflightFailed=Pre-flight port check failed (required ports may already be in use).%n%nSee: C:\ProgramData\SparTask\logs\install.log
 
 english.ActTitle=Activation Code
 english.ActSubTitle=Paste the activation code from accounts.spartask.ai/onprem.
@@ -122,7 +136,7 @@ english.NetSubTitle=Select how your server serves HTTPS.
 english.NetServerDesc=How will users reach your SparTask server?
 english.TlsAcme=Let's Encrypt (Automatic free HTTPS — ports 80 and 443 must be reachable from the internet)
 english.TlsFiles=Company Certificate (PEM full chain + private key — for company network / VPN)
-english.TlsInternal=Internal Certificate (Caddy local CA — closed network testing)
+english.TlsInternal=Internal Certificate (Caddy local CA — closed network testing; mobile requires installing root CA)
 english.CertFileLabel=Certificate File (PEM, full chain):
 english.KeyFileLabel=Private Key File (PEM):
 
@@ -180,10 +194,16 @@ var
   ModePage: TWizardPage;
   RadioServer: TNewRadioButton;
   RadioLocal: TNewRadioButton;
+  LocalLanCheck: TNewCheckBox;
+  WebSetupCheck: TNewCheckBox;
 
   ActivationPage: TInputQueryWizardPage;
 
   NetworkPage: TWizardPage;
+  DomainLbl: TNewStaticText;
+  DomainEdit: TEdit;
+  AcmeEmailLbl: TNewStaticText;
+  AcmeEmailEdit: TEdit;
   RadioAcme: TNewRadioButton;
   RadioFiles: TNewRadioButton;
   RadioInternal: TNewRadioButton;
@@ -293,11 +313,30 @@ begin
   end;
 end;
 
+procedure UpdateLocalLanState();
+begin
+  LocalLanCheck.Enabled := RadioLocal.Checked;
+  if not RadioLocal.Checked then
+    LocalLanCheck.Checked := False;
+end;
+
+procedure ModeRadioClick(Sender: TObject);
+begin
+  UpdateLocalLanState();
+end;
+
 procedure UpdateCertFieldState();
 var
-  FilesMode: Boolean;
+  FilesMode, WebSrv: Boolean;
 begin
   FilesMode := RadioFiles.Checked;
+  WebSrv := WebSetupCheck.Checked and RadioServer.Checked;
+  DomainLbl.Visible := WebSrv;
+  DomainEdit.Visible := WebSrv;
+  DomainEdit.Enabled := WebSrv;
+  AcmeEmailLbl.Visible := WebSrv and RadioAcme.Checked;
+  AcmeEmailEdit.Visible := WebSrv and RadioAcme.Checked;
+  AcmeEmailEdit.Enabled := WebSrv and RadioAcme.Checked;
   CertEdit.Enabled := FilesMode;
   CertBrowseBtn.Enabled := FilesMode;
   KeyEdit.Enabled := FilesMode;
@@ -350,6 +389,7 @@ begin
   RadioServer.Top := DescLbl.Top + DescLbl.Height + ScaleY(16);
   RadioServer.Width := ModePage.SurfaceWidth;
   RadioServer.Checked := True;
+  RadioServer.OnClick := @ModeRadioClick;
 
   Hint1 := TNewStaticText.Create(ModePage);
   Hint1.Parent := ModePage.Surface;
@@ -365,6 +405,7 @@ begin
   RadioLocal.Caption := CustomMessage('ModeLocal');
   RadioLocal.Top := Hint1.Top + Hint1.Height + ScaleY(16);
   RadioLocal.Width := ModePage.SurfaceWidth;
+  RadioLocal.OnClick := @ModeRadioClick;
 
   Hint2 := TNewStaticText.Create(ModePage);
   Hint2.Parent := ModePage.Surface;
@@ -374,6 +415,23 @@ begin
   Hint2.Width := ModePage.SurfaceWidth - ScaleX(20);
   Hint2.WordWrap := True;
   Hint2.AutoSize := True;
+
+  LocalLanCheck := TNewCheckBox.Create(ModePage);
+  LocalLanCheck.Parent := ModePage.Surface;
+  LocalLanCheck.Caption := CustomMessage('ModeLocalLanCheck');
+  LocalLanCheck.Left := ScaleX(20);
+  LocalLanCheck.Top := Hint2.Top + Hint2.Height + ScaleY(8);
+  LocalLanCheck.Width := ModePage.SurfaceWidth - ScaleX(20);
+  LocalLanCheck.Checked := False;
+  UpdateLocalLanState();
+
+  WebSetupCheck := TNewCheckBox.Create(ModePage);
+  WebSetupCheck.Parent := ModePage.Surface;
+  WebSetupCheck.Caption := CustomMessage('ModeWebSetupCheck');
+  WebSetupCheck.Left := 0;
+  WebSetupCheck.Top := LocalLanCheck.Top + LocalLanCheck.Height + ScaleY(14);
+  WebSetupCheck.Width := ModePage.SurfaceWidth;
+  WebSetupCheck.Checked := True;
 
   { Page 2: Activation Code (company name and URL/port are fetched from this code) }
   ActivationPage := CreateInputQueryPage(ModePage.ID, CustomMessage('ActTitle'), CustomMessage('ActSubTitle'), CustomMessage('ActDesc'));
@@ -391,7 +449,19 @@ begin
   Lbl.WordWrap := True;
   Lbl.AutoSize := True;
 
-  TopPos := Lbl.Top + Lbl.Height + ScaleY(12);
+  TopPos := Lbl.Top + Lbl.Height + ScaleY(8);
+  DomainLbl := TNewStaticText.Create(NetworkPage);
+  DomainLbl.Parent := NetworkPage.Surface;
+  DomainLbl.Caption := CustomMessage('NetDomainLabel');
+  DomainLbl.Top := TopPos;
+  DomainLbl.AutoSize := True;
+
+  DomainEdit := TEdit.Create(NetworkPage);
+  DomainEdit.Parent := NetworkPage.Surface;
+  DomainEdit.Top := DomainLbl.Top + DomainLbl.Height + ScaleY(3);
+  DomainEdit.Width := NetworkPage.SurfaceWidth;
+
+  TopPos := DomainEdit.Top + DomainEdit.Height + ScaleY(10);
   RadioAcme := TNewRadioButton.Create(NetworkPage);
   RadioAcme.Parent := NetworkPage.Surface;
   RadioAcme.Caption := CustomMessage('TlsAcme');
@@ -400,10 +470,23 @@ begin
   RadioAcme.Checked := True;
   RadioAcme.OnClick := @TlsRadioClick;
 
+  AcmeEmailLbl := TNewStaticText.Create(NetworkPage);
+  AcmeEmailLbl.Parent := NetworkPage.Surface;
+  AcmeEmailLbl.Caption := CustomMessage('NetAcmeEmailLabel');
+  AcmeEmailLbl.Left := ScaleX(20);
+  AcmeEmailLbl.Top := RadioAcme.Top + RadioAcme.Height + ScaleY(4);
+  AcmeEmailLbl.AutoSize := True;
+
+  AcmeEmailEdit := TEdit.Create(NetworkPage);
+  AcmeEmailEdit.Parent := NetworkPage.Surface;
+  AcmeEmailEdit.Left := ScaleX(20);
+  AcmeEmailEdit.Top := AcmeEmailLbl.Top + AcmeEmailLbl.Height + ScaleY(2);
+  AcmeEmailEdit.Width := NetworkPage.SurfaceWidth - ScaleX(20);
+
   RadioFiles := TNewRadioButton.Create(NetworkPage);
   RadioFiles.Parent := NetworkPage.Surface;
   RadioFiles.Caption := CustomMessage('TlsFiles');
-  RadioFiles.Top := RadioAcme.Top + RadioAcme.Height + ScaleY(8);
+  RadioFiles.Top := AcmeEmailEdit.Top + AcmeEmailEdit.Height + ScaleY(8);
   RadioFiles.Width := NetworkPage.SurfaceWidth;
   RadioFiles.OnClick := @TlsRadioClick;
 
@@ -528,7 +611,13 @@ begin
       Result := True;
     Exit;
   end;
-  { In Local PC mode, URL and port come directly from the activation code; skip the TLS page. }
+  { Browser setup skips Activation and Admin pages; everything finishes in /setup. }
+  if WebSetupCheck.Checked and ((PageID = ActivationPage.ID) or (PageID = AdminPage.ID)) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  { In Local PC mode, skip the TLS page. }
   if (PageID = NetworkPage.ID) and (not IsServerMode()) then
     Result := True;
 end;
@@ -562,6 +651,18 @@ begin
 
   if CurPageID = NetworkPage.ID then
   begin
+    if WebSetupCheck.Checked and (Trim(DomainEdit.Text) = '') then
+    begin
+      MsgBox(CustomMessage('ErrDomainRequired'), mbError, MB_OK);
+      Result := False;
+      Exit;
+    end;
+    if WebSetupCheck.Checked and RadioAcme.Checked and (Pos('@', Trim(AcmeEmailEdit.Text)) < 2) then
+    begin
+      MsgBox(CustomMessage('ErrAcmeEmailRequired'), mbError, MB_OK);
+      Result := False;
+      Exit;
+    end;
     if RadioFiles.Checked and ((Trim(CertEdit.Text) = '') or (Trim(KeyEdit.Text) = '')) then
     begin
       MsgBox(CustomMessage('ErrCertRequired'), mbError, MB_OK);
@@ -689,12 +790,56 @@ begin
   else
     ModeVal := 'local';
 
+  { Run pre-flight port check before provisioning a fresh installation. }
+  Params := '-dir ' + QuoteArg(DataDir()) + ' native preflight -mode ' + ModeVal;
+  if (ModeVal = 'local') and LocalLanCheck.Checked then
+    Params := Params + ' -lan';
+  if (not Exec(ExePath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+  begin
+    LastInstallError := CustomMessage('ErrPreflightFailed');
+    MsgBox(LastInstallError, mbError, MB_OK);
+    Exit;
+  end;
+
+  if WebSetupCheck.Checked then
+  begin
+    Params := '-dir ' + QuoteArg(DataDir()) +
+      ' native install -y -web-setup' +
+      ' -mode ' + ModeVal +
+      ' -program-dir ' + QuoteArg(ExpandConstant('{app}')) +
+      ' -version ' + QuoteArg('{#AppVersion}') +
+      ' -backup-job=true';
+
+    if ModeVal = 'server' then
+    begin
+      Params := Params + ' -domain ' + QuoteArg(Trim(DomainEdit.Text));
+      if RadioFiles.Checked then
+        Params := Params + ' -tls files -cert ' + QuoteArg(Trim(CertEdit.Text)) + ' -key ' + QuoteArg(Trim(KeyEdit.Text))
+      else if RadioInternal.Checked then
+        Params := Params + ' -tls internal'
+      else
+        Params := Params + ' -tls acme -admin-email ' + QuoteArg(Trim(AcmeEmailEdit.Text));
+    end
+    else if LocalLanCheck.Checked then
+      Params := Params + ' -lan';
+
+    if Exec(ExePath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+      ProvisionOK := True
+    else
+    begin
+      LastInstallError := ReadLastInstallError(LogStartLine);
+      MsgBox(Format(CustomMessage('ErrProvisionFailed'), [ResultCode, LastInstallError]), mbError, MB_OK);
+    end;
+    Exit;
+  end;
+
+  { Classic activation-code flow uses -mode auto so the mode always matches the code's URL. }
   ActCode := Trim(ActivationPage.Values[0]);
   LicSrv := Trim(ActivationPage.Values[1]);
 
   Params := '-dir ' + QuoteArg(DataDir()) +
     ' native install -y' +
-    ' -mode ' + ModeVal +
+    ' -mode auto' +
     ' -program-dir ' + QuoteArg(ExpandConstant('{app}')) +
     ' -version ' + QuoteArg('{#AppVersion}') +
     ' -activation ' + QuoteArg(ActCode) +
@@ -710,7 +855,9 @@ begin
       Params := Params + ' -tls internal'
     else
       Params := Params + ' -tls acme';
-  end;
+  end
+  else if LocalLanCheck.Checked then
+    Params := Params + ' -lan';
 
   if BackupCheckBox.Checked then
     Params := Params + ' -backup-job=true'

@@ -19,15 +19,19 @@ import (
 )
 
 const nativeUsage = `usage:
-  spartaskctl [-dir DIR] native install [options]   install SparTask natively as a Windows service
-  spartaskctl [-dir DIR] native upgrade [options]   backup, update binaries/config, migrate and start
-  spartaskctl [-dir DIR] native uninstall [-purge]  stop and remove the Windows service, task and firewall rule
-  spartaskctl [-dir DIR] native start|stop|restart  control the SparTask Windows service
-  spartaskctl [-dir DIR] native run                 run the supervisor in the foreground (diagnostics)
-  spartaskctl [-dir DIR] native service             Windows Service Control Manager entrypoint`
+  spartaskctl [-dir DIR] native install [options]          install SparTask natively as a Windows service
+  spartaskctl [-dir DIR] native upgrade [options]          backup, update binaries/config, migrate and start
+  spartaskctl [-dir DIR] native uninstall [-purge]         stop and remove the Windows service, task and firewall rule
+  spartaskctl [-dir DIR] native preflight [options]        check required ports before installing
+  spartaskctl [-dir DIR] native start|stop|restart         control the SparTask Windows service
+  spartaskctl [-dir DIR] native lan enable|disable|status  toggle or inspect private-LAN access in local mode
+  spartaskctl [-dir DIR] native run                        run the supervisor in the foreground (diagnostics)
+  spartaskctl [-dir DIR] native service                    Windows Service Control Manager entrypoint`
 
 type nativeInstallOptions struct {
-	mode          string // server or local
+	mode          string // server, local or auto
+	localLAN      bool
+	webSetup      bool
 	programDir    string
 	version       string
 	activation    string
@@ -60,12 +64,16 @@ func runNative(ctx context.Context, s stack, args []string) error {
 		})
 	case "uninstall":
 		return runNativeUninstall(ctx, s, args[1:])
+	case "preflight":
+		return runNativePreflight(ctx, s, args[1:])
 	case "start":
 		return nativeStart(ctx, s)
 	case "stop":
 		return nativeStop(ctx)
 	case "restart":
 		return nativeRestart(ctx, s)
+	case "lan":
+		return runNativeLAN(ctx, s, args[1:])
 	case "run":
 		return superviseNative(ctx, s)
 	case "service":
@@ -78,7 +86,9 @@ func runNative(ctx context.Context, s stack, args []string) error {
 func parseNativeInstallFlags(args []string) (nativeInstallOptions, error) {
 	fs := flag.NewFlagSet("native install", flag.ContinueOnError)
 	var o nativeInstallOptions
-	fs.StringVar(&o.mode, "mode", nativeModeServer, `deployment mode: "server" (domain + HTTPS 80/443) or "local" (localhost HTTP)`)
+	fs.StringVar(&o.mode, "mode", nativeModeServer, `deployment mode: "server" (domain + HTTPS 80/443), "local" (localhost HTTP) or "auto" (detect from activation code)`)
+	fs.BoolVar(&o.localLAN, "lan", false, "in local mode, bind 0.0.0.0 and allow Private Windows Firewall access for phones/PCs on the same Wi-Fi")
+	fs.BoolVar(&o.webSetup, "web-setup", false, "skip activation/admin prompts and complete initial setup in the browser via a one-time setup token")
 	fs.StringVar(&o.programDir, "program-dir", "", "directory holding SparTask binaries and deps (default: spartaskctl's directory)")
 	fs.StringVar(&o.version, "version", "", "SparTask version installed (default: tool version)")
 	fs.StringVar(&o.activation, "activation", "", "activation code from accounts.spartask.ai/onprem")
@@ -97,8 +107,17 @@ func parseNativeInstallFlags(args []string) (nativeInstallOptions, error) {
 		return o, err
 	}
 	o.mode = strings.ToLower(strings.TrimSpace(o.mode))
-	if o.mode != nativeModeServer && o.mode != nativeModeLocal {
-		return o, fmt.Errorf(`-mode must be "server" or "local" (got %q)`, o.mode)
+	if o.mode != nativeModeServer && o.mode != nativeModeLocal && o.mode != nativeModeAuto {
+		return o, fmt.Errorf(`-mode must be "server", "local" or "auto" (got %q)`, o.mode)
+	}
+	if o.mode == nativeModeAuto && strings.TrimSpace(o.activation) == "" {
+		return o, errors.New(`-mode auto requires -activation`)
+	}
+	if o.webSetup && strings.TrimSpace(o.activation) != "" {
+		return o, errors.New(`-web-setup cannot be combined with -activation`)
+	}
+	if o.webSetup && o.mode == nativeModeAuto {
+		return o, errors.New(`-web-setup requires -mode local or -mode server`)
 	}
 	if o.port < 1 || o.port > 65535 {
 		return o, fmt.Errorf("-port must be between 1 and 65535 (got %d)", o.port)
@@ -416,12 +435,24 @@ func completeNativeInstall(ctx context.Context, s stack, p nativePaths, pr *prom
 	}
 	serviceAlreadyRunning := svcState == "RUNNING"
 
-	// Verify the final local HTTP port now that activation may have updated SPARTASK_API_PORT.
+	// Verify the final HTTP/HTTPS ports now that activation may have resolved mode or port.
 	// Skip when retrying after our own SparTask service already started and holds the port.
-	if nativeMode(env) == nativeModeLocal && !serviceAlreadyRunning {
-		apiPort := nativeAPIPort(env)
-		if err := checkPortFree(fmt.Sprintf("127.0.0.1:%d", apiPort)); err != nil {
-			return again(fmt.Errorf("registered SparTask port %d is already in use: %w", apiPort, err))
+	if !serviceAlreadyRunning {
+		switch nativeMode(env) {
+		case nativeModeLocal:
+			apiPort := nativeAPIPort(env)
+			if err := checkPortFree(fmt.Sprintf("127.0.0.1:%d", apiPort)); err != nil {
+				return again(fmt.Errorf("registered SparTask port %d is already in use: %w", apiPort, err))
+			}
+		case nativeModeServer:
+			if err := verifyNativeBundle(p, nativeModeServer); err != nil {
+				return again(err)
+			}
+			for _, port := range []int{80, 443} {
+				if err := checkPortFree(fmt.Sprintf(":%d", port)); err != nil {
+					return again(fmt.Errorf("port %d is already in use (stop IIS or another web server first): %w", port, err))
+				}
+			}
 		}
 	}
 
@@ -462,11 +493,16 @@ func completeNativeInstall(ctx context.Context, s stack, p nativePaths, pr *prom
 		}
 	}
 
-	// 5. Open Windows Firewall for 80/443 in server mode, and schedule daily backups.
+	// 5. Open Windows Firewall for 80/443 in server mode, or Private LAN port in local-LAN mode, and schedule daily backups.
 	if nativeMode(env) == nativeModeServer {
 		if err := winFirewallAllowWeb(ctx); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: could not add Windows Firewall rule for ports 80/443: %v\n", err)
 		}
+	} else if nativeLocalLAN(env) {
+		if err := winFirewallAllowLocalLAN(ctx, nativeAPIPort(env)); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not add Private LAN Windows Firewall rule for port %d: %v\n", nativeAPIPort(env), err)
+		}
+		winWarnIfPublicNetworkProfile(ctx)
 	}
 	if state.BackupJob {
 		if err := winBackupTaskInstall(ctx, exe, s.dir); err != nil {
@@ -478,14 +514,29 @@ func completeNativeInstall(ctx context.Context, s stack, p nativePaths, pr *prom
 		return err
 	}
 	publicURL := nativePublicURL(env)
+	setupToken := strings.TrimSpace(env.Get("SPARTASK_SETUP_TOKEN"))
+	openURL := publicURL
+	if setupToken != "" && state.Company == nil {
+		openURL = publicURL + "/setup?token=" + setupToken
+	}
 	urlMarkerPath := s.path(nativeInstallURLMarker)
-	if err := os.WriteFile(urlMarkerPath, []byte(publicURL+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(urlMarkerPath, []byte(openURL+"\n"), 0o644); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: could not write %s: %v\n", nativeInstallURLMarker, err)
+	} else if setupToken != "" && state.Company == nil {
+		if err := restrictNativeSecretACL(ctx, urlMarkerPath); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not restrict permission on %s: %v\n", nativeInstallURLMarker, err)
+		}
 	} else if err := allowPublicReadFileACL(ctx, urlMarkerPath); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: could not set read permission on %s: %v\n", nativeInstallURLMarker, err)
 	}
 
 	fmt.Printf("\nSparTask %s is running at %s\n", env.Get("SPARTASK_VERSION"), publicURL)
+	if setupToken != "" && state.Company == nil {
+		fmt.Printf("Complete initial setup in your browser:\n  %s\n", openURL)
+	}
+	for _, lanURL := range nativeLANURLs(env) {
+		fmt.Printf("LAN (Mobile / Office Wi-Fi): %s\n", lanURL)
+	}
 	if state.Company != nil {
 		fmt.Printf("Company: %s | Administrator: %s\n", state.Company.Name, state.Company.AdminEmail)
 	}
@@ -661,6 +712,9 @@ func runNativeUninstall(ctx context.Context, s stack, args []string) error {
 	if err := winFirewallRemoveWeb(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: remove firewall rule: %v\n", err)
 	}
+	if err := winFirewallRemoveLocalLAN(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: remove local LAN firewall rule: %v\n", err)
+	}
 	if *purge {
 		fmt.Printf("Removing data directory %s ...\n", s.dir)
 		if err := os.RemoveAll(s.dir); err != nil {
@@ -705,7 +759,21 @@ func verifyNativeBundle(p nativePaths, mode string) error {
 
 func validateOrAskNativeOptions(pr *prompter, o *nativeInstallOptions) error {
 	var err error
-	if o.activation != "" {
+	if o.webSetup {
+		o.licenseServer, err = licenseServerURL(o.licenseServer)
+		if err != nil {
+			return err
+		}
+		if o.mode == nativeModeServer {
+			if o.domain, err = pr.ask("Domain (e.g. spartask.company.com)", o.domain, true); err != nil {
+				return err
+			}
+			o.domain = strings.ToLower(strings.TrimSpace(o.domain))
+			if !domainPattern.MatchString(o.domain) {
+				return fmt.Errorf("invalid domain %q (no scheme, no port)", o.domain)
+			}
+		}
+	} else if o.activation != "" {
 		o.licenseServer, err = licenseServerURL(o.licenseServer)
 		if err != nil {
 			return err
@@ -798,9 +866,19 @@ func buildNativeEnv(p nativePaths, o nativeInstallOptions) (*envFile, error) {
 		}
 		env.Set("SPARTASK_WEB_BASE_URL", addr)
 		env.Set("SPARTASK_EGRESS_ALLOW_PRIVATE", "true")
+		if o.localLAN {
+			env.Set("SPARTASK_LOCAL_LAN", "true")
+		} else {
+			env.Set("SPARTASK_LOCAL_LAN", "false")
+		}
 	} else {
 		env.Set("SPARTASK_API_PORT", strconv.Itoa(defaultNativeServerAPIPort))
 		env.Set("SPARTASK_DOMAIN", o.domain)
+		if o.mode == nativeModeAuto && o.localLAN {
+			env.Set("SPARTASK_LOCAL_LAN", "true")
+		} else {
+			env.Set("SPARTASK_LOCAL_LAN", "false")
+		}
 		switch o.tls {
 		case tlsInternal:
 			env.Set("SPARTASK_TLS", tlsInternal)
@@ -808,6 +886,20 @@ func buildNativeEnv(p nativePaths, o nativeInstallOptions) (*envFile, error) {
 			env.Set("SPARTASK_TLS", o.admin.email)
 		default:
 			env.Set("SPARTASK_TLS", certificateFilesValue)
+		}
+	}
+	if o.webSetup {
+		setupToken, err := randomHex(32)
+		if err != nil {
+			return nil, fmt.Errorf("generate setup token: %w", err)
+		}
+		env.Set("SPARTASK_SETUP_TOKEN", setupToken)
+		env.Set("SPARTASK_LICENSE_SERVER", o.licenseServer)
+		env.Set("SPARTASK_SIGNUP_MODE", "closed")
+		if o.mode == nativeModeServer {
+			env.Set("SPARTASK_SITES", o.domain)
+			env.Set("SPARTASK_WEB_BASE_URL", "https://"+o.domain)
+			env.Set("SPARTASK_EGRESS_ALLOW_PRIVATE", "true")
 		}
 	}
 	if _, err := syncEnv(".env", env, rules, nil, true); err != nil {
@@ -856,10 +948,22 @@ func applyNativeActivation(env *envFile, a pendingActivation, answer activationA
 	if err != nil {
 		return nil, err
 	}
-	if nativeMode(env) == nativeModeServer && ep.Mode != nativeModeServer {
+	mode := nativeMode(env)
+	if mode == nativeModeAuto {
+		env.Set("SPARTASK_NATIVE_MODE", ep.Mode)
+		if ep.Mode == nativeModeLocal {
+			env.Set("SPARTASK_TLS", tlsInternal)
+			env.Set("SPARTASK_EGRESS_ALLOW_PRIVATE", "true")
+		} else {
+			env.Set("SPARTASK_API_PORT", strconv.Itoa(defaultNativeServerAPIPort))
+			env.Set("SPARTASK_LOCAL_LAN", "false")
+			if strings.TrimSpace(env.Get("SPARTASK_TLS")) == "" && a.AdminEmail != "" {
+				env.Set("SPARTASK_TLS", a.AdminEmail)
+			}
+		}
+	} else if mode == nativeModeServer && ep.Mode != nativeModeServer {
 		return nil, fmt.Errorf("activation code is registered for %s (local), not an https server domain", answer.BaseURL)
-	}
-	if nativeMode(env) == nativeModeLocal && ep.Mode != nativeModeLocal {
+	} else if mode == nativeModeLocal && ep.Mode != nativeModeLocal {
 		return nil, fmt.Errorf("activation code is registered for %s (server), not http://localhost", answer.BaseURL)
 	}
 	id := a.CompanyID

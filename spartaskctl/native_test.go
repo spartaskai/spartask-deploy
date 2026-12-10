@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseNativeEndpoint(t *testing.T) {
@@ -144,6 +147,37 @@ func TestNativeAppEnvServerAndLocal(t *testing.T) {
 	if skv["SPARTASK_WEB_BASE_URL"] != "https://spartask.firma.com.tr" {
 		t.Fatalf("unexpected server web base url: %q", skv["SPARTASK_WEB_BASE_URL"])
 	}
+
+	// Local mode with SPARTASK_LOCAL_LAN=true binds 0.0.0.0 for private LAN access.
+	lanEnv := parseEnv([]byte(strings.Join([]string{
+		"SPARTASK_RUNTIME=native",
+		"SPARTASK_NATIVE_MODE=local",
+		"SPARTASK_LOCAL_LAN=true",
+		"SPARTASK_API_PORT=8090",
+		"DB_USER=spartask",
+		"DB_PASSWORD=secretpass",
+		"DB_NAME=spartask",
+	}, "\n")))
+	lkv := envSliceToMap(nativeAppEnv(p, lanEnv))
+	if lkv["SPARTASK_LISTEN_ADDR"] != "0.0.0.0:8090" {
+		t.Fatalf("local LAN mode must bind 0.0.0.0:8090, got %q", lkv["SPARTASK_LISTEN_ADDR"])
+	}
+
+	// Server mode ignores SPARTASK_LOCAL_LAN=true (Caddy fronts the API on 127.0.0.1).
+	serverLanEnv := parseEnv([]byte(strings.Join([]string{
+		"SPARTASK_RUNTIME=native",
+		"SPARTASK_NATIVE_MODE=server",
+		"SPARTASK_LOCAL_LAN=true",
+		"SPARTASK_DOMAIN=spartask.firma.com.tr",
+		"SPARTASK_API_PORT=18080",
+		"DB_USER=spartask",
+		"DB_PASSWORD=secretpass",
+		"DB_NAME=spartask",
+	}, "\n")))
+	slkv := envSliceToMap(nativeAppEnv(p, serverLanEnv))
+	if slkv["SPARTASK_LISTEN_ADDR"] != "127.0.0.1:18080" {
+		t.Fatalf("server mode must stay on 127.0.0.1 even if SPARTASK_LOCAL_LAN=true, got %q", slkv["SPARTASK_LISTEN_ADDR"])
+	}
 }
 
 func TestRenderNativeCaddyfile(t *testing.T) {
@@ -196,6 +230,25 @@ func TestApplyNativeActivationModeChecks(t *testing.T) {
 	serverEnv := parseEnv([]byte("SPARTASK_RUNTIME=native\nSPARTASK_NATIVE_MODE=server\n"))
 	if _, err := applyNativeActivation(serverEnv, pendingActivation{LicenseServer: "https://accounts.spartask.ai"}, ans); err == nil {
 		t.Fatal("expected mismatch error when server mode receives localhost URL")
+	}
+
+	// Auto mode resolves local URL to local mode
+	autoLocal := parseEnv([]byte("SPARTASK_RUNTIME=native\nSPARTASK_NATIVE_MODE=auto\nSPARTASK_LOCAL_LAN=true\n"))
+	if _, err := applyNativeActivation(autoLocal, pendingActivation{LicenseServer: "https://accounts.spartask.ai", AdminEmail: "admin@ornek.example"}, ans); err != nil {
+		t.Fatalf("auto mode local: %v", err)
+	}
+	if nativeMode(autoLocal) != nativeModeLocal || autoLocal.Get("SPARTASK_API_PORT") != "8095" || !nativeLocalLAN(autoLocal) {
+		t.Fatalf("unexpected auto local env: mode=%s port=%s lan=%s", nativeMode(autoLocal), autoLocal.Get("SPARTASK_API_PORT"), autoLocal.Get("SPARTASK_LOCAL_LAN"))
+	}
+
+	// Auto mode resolves https domain URL to server mode and disables local LAN flag
+	autoServer := parseEnv([]byte("SPARTASK_RUNTIME=native\nSPARTASK_NATIVE_MODE=auto\nSPARTASK_LOCAL_LAN=true\n"))
+	serverAns := activationAnswer{License: "tok", OrganizationName: "Örnek Yazılım A.Ş.", BaseURL: "https://spartask.ornek.example"}
+	if _, err := applyNativeActivation(autoServer, pendingActivation{LicenseServer: "https://accounts.spartask.ai", AdminEmail: "admin@ornek.example"}, serverAns); err != nil {
+		t.Fatalf("auto mode server: %v", err)
+	}
+	if nativeMode(autoServer) != nativeModeServer || autoServer.Get("SPARTASK_DOMAIN") != "spartask.ornek.example" || nativeLocalLAN(autoServer) {
+		t.Fatalf("unexpected auto server env: mode=%s domain=%s lan=%s", nativeMode(autoServer), autoServer.Get("SPARTASK_DOMAIN"), autoServer.Get("SPARTASK_LOCAL_LAN"))
 	}
 }
 
@@ -296,6 +349,109 @@ func TestWithNativeInstallLogFallbackWhenLogUnopenable(t *testing.T) {
 type fakeErr struct{ msg string }
 
 func (e *fakeErr) Error() string { return e.msg }
+
+func TestParseNativeInstallFlags_WebSetup(t *testing.T) {
+	opts, err := parseNativeInstallFlags([]string{"-mode", "local", "-lan", "-web-setup"})
+	if err != nil {
+		t.Fatalf("parseNativeInstallFlags web-setup local: %v", err)
+	}
+	if !opts.webSetup || !opts.localLAN || opts.mode != nativeModeLocal {
+		t.Fatalf("unexpected web-setup opts: %+v", opts)
+	}
+	if _, err := parseNativeInstallFlags([]string{"-mode", "local", "-web-setup", "-activation", "ACT-1"}); err == nil {
+		t.Fatal("expected error combining -web-setup and -activation")
+	}
+	if _, err := parseNativeInstallFlags([]string{"-mode", "auto", "-web-setup"}); err == nil {
+		t.Fatal("expected error combining -web-setup and -mode auto")
+	}
+}
+
+func TestBuildNativeEnv_WebSetup(t *testing.T) {
+	dir := t.TempDir()
+	tmplDir := filepath.Join(dir, "prog", "templates")
+	if err := os.MkdirAll(tmplDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmplDir, ".env.example"), []byte("SPARTASK_VERSION=1.0.0\nSPARTASK_SIGNUP_MODE=open\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := nativePaths{programDir: filepath.Join(dir, "prog"), dataDir: filepath.Join(dir, "data")}
+	env, err := buildNativeEnv(p, nativeInstallOptions{
+		mode:          nativeModeLocal,
+		localLAN:      true,
+		webSetup:      true,
+		version:       "1.2.3",
+		port:          8080,
+		licenseServer: "https://accounts.spartask.ai",
+	})
+	if err != nil {
+		t.Fatalf("buildNativeEnv web-setup: %v", err)
+	}
+	if tok := env.Get("SPARTASK_SETUP_TOKEN"); len(tok) != 64 {
+		t.Fatalf("expected 64-char hex SPARTASK_SETUP_TOKEN, got len=%d", len(tok))
+	}
+	if env.Get("SPARTASK_LICENSE_SERVER") != "https://accounts.spartask.ai" || env.Get("SPARTASK_SIGNUP_MODE") != "closed" {
+		t.Fatalf("unexpected web-setup env: server=%q signup=%q", env.Get("SPARTASK_LICENSE_SERVER"), env.Get("SPARTASK_SIGNUP_MODE"))
+	}
+}
+
+func TestIsVirtualOrTunnelInterface(t *testing.T) {
+	virtuals := []string{
+		"vEthernet (WSL)",
+		"vEthernet (Default Switch)",
+		"docker0",
+		"br-1234567890",
+		"Tailscale",
+		"wg0",
+		"tun0",
+		"VMware Network Adapter VMnet8",
+		"VirtualBox Host-Only Network",
+	}
+	for _, name := range virtuals {
+		if !isVirtualOrTunnelInterface(name) {
+			t.Errorf("expected virtual/tunnel interface %q to be filtered out", name)
+		}
+	}
+	physicals := []string{"Wi-Fi", "Ethernet", "eth0", "en0", "wlan0"}
+	for _, name := range physicals {
+		if isVirtualOrTunnelInterface(name) {
+			t.Errorf("expected physical interface %q to be allowed", name)
+		}
+	}
+}
+
+func TestParseInstallFlags_DockerWebSetup(t *testing.T) {
+	opts, err := parseInstallFlags([]string{"-web-setup", "-domain", "spartask.ornek.example", "-tls", "acme", "-acme-email", "admin@ornek.example", "-y"})
+	if err != nil {
+		t.Fatalf("parseInstallFlags web-setup: %v", err)
+	}
+	if !opts.webSetup || opts.domain != "spartask.ornek.example" || opts.acmeEmail != "admin@ornek.example" {
+		t.Fatalf("unexpected docker web-setup opts: %+v", opts)
+	}
+	if _, err := parseInstallFlags([]string{"-web-setup", "-activation", "ACT-1"}); err == nil {
+		t.Fatal("expected error combining -web-setup with -activation")
+	}
+}
+
+func TestCheckLicenseServerAndClockSkew(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Date", time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC).Format(http.TimeFormat))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	// Within tolerance (2m) -> no warning.
+	okTime := time.Date(2026, 6, 1, 12, 2, 0, 0, time.UTC)
+	if warn := checkLicenseServerAndClock(t.Context(), srv.URL, okTime); warn != "" {
+		t.Fatalf("expected no warning for 2m skew, got %q", warn)
+	}
+
+	// Large skew (25m) -> warns clearly.
+	skewedTime := time.Date(2026, 6, 1, 12, 25, 0, 0, time.UTC)
+	if warn := checkLicenseServerAndClock(t.Context(), srv.URL, skewedTime); !strings.Contains(warn, "system clock differs") {
+		t.Fatalf("expected clock skew warning for 25m skew, got %q", warn)
+	}
+}
 
 func envSliceToMap(items []string) map[string]string {
 	m := make(map[string]string, len(items))
