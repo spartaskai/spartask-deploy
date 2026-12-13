@@ -336,10 +336,8 @@ func askInstallOptions(p *prompter, o *installOptions) error {
 	} else if err := askAddressAndTLS(p, o); err != nil {
 		return err
 	}
-	if (o.webSetup || o.activation != "") && !o.customerDB {
-		if o.customerDB, err = p.confirm("Yerleşik müşteri veritabanı kurulsun mu? (harici veritabanı kurmadan hemen kullanmak için)", false); err != nil {
-			return err
-		}
+	if err := askCustomerDB(p, o); err != nil {
+		return err
 	}
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 && o.backupCron {
 		if o.backupCron, err = p.confirm("Install a daily backup job (03:30, /etc/cron.d/spartask-backup)?", true); err != nil {
@@ -349,6 +347,17 @@ func askInstallOptions(p *prompter, o *installOptions) error {
 		o.backupCron = false
 	}
 	return nil
+}
+
+// askCustomerDB asks an on-prem installation (-activation or -web-setup) whether to run the
+// built-in customer database; the answer defaults to no, and -customer-db skips the question.
+func askCustomerDB(p *prompter, o *installOptions) error {
+	if o.customerDB || (!o.webSetup && o.activation == "") {
+		return nil
+	}
+	var err error
+	o.customerDB, err = p.confirm("Yerleşik müşteri veritabanı kurulsun mu? (harici veritabanı kurmadan hemen kullanmak için)", false)
+	return err
 }
 
 // askAddressAndTLS asks for the domain, the certificate and the marketplace of an installation

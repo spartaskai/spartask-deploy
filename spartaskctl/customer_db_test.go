@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -254,5 +256,31 @@ func TestEnsureManagedDBArgs(t *testing.T) {
 	}
 	if got := strings.Join(ensureManagedDBArgs(""), " "); got != "company ensure-managed-db" {
 		t.Fatalf("without a company: %q", got)
+	}
+}
+
+func TestAskCustomerDB(t *testing.T) {
+	ask := func(input string, o installOptions) installOptions {
+		t.Helper()
+		p := &prompter{in: bufio.NewReader(strings.NewReader(input)), out: io.Discard, assumeYes: o.assumeYes}
+		if err := askCustomerDB(p, &o); err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	if !ask("y\n", installOptions{webSetup: true}).customerDB {
+		t.Fatal(`"y" with -web-setup must choose the built-in customer database`)
+	}
+	if ask("\n", installOptions{activation: "KOD"}).customerDB {
+		t.Fatal("Enter must keep the default (no)")
+	}
+	if ask("y\n", installOptions{}).customerDB {
+		t.Fatal("a classic installation is never asked")
+	}
+	if !ask("", installOptions{webSetup: true, customerDB: true}).customerDB {
+		t.Fatal("-customer-db must not be asked again")
+	}
+	if ask("", installOptions{webSetup: true, assumeYes: true}).customerDB {
+		t.Fatal("-y keeps the default (no)")
 	}
 }
