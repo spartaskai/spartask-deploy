@@ -78,6 +78,10 @@ func parseInstallFlags(args []string) (installOptions, error) {
 	if o.webSetup && strings.TrimSpace(o.activation) != "" {
 		return o, errors.New("-web-setup cannot be combined with -activation")
 	}
+	if o.customerDB && !o.webSetup && strings.TrimSpace(o.activation) == "" {
+		// Only an on-prem installation creates its first company; later ones use customer-db enable.
+		return o, errors.New("-customer-db needs -activation or -web-setup (an existing installation: spartaskctl customer-db enable)")
+	}
 	return o, nil
 }
 
@@ -253,20 +257,34 @@ func completeCompany(ctx context.Context, s stack, p *prompter, state *installSt
 			return err
 		}
 	}
-	if c.Created {
-		return nil
-	}
-	if password == "" {
-		fmt.Printf("The administrator %s of %s is created now.\n", c.AdminEmail, c.Name)
-		var err error
-		if password, err = askAdminPassword(p); err != nil {
+	if !c.Created {
+		if password == "" {
+			fmt.Printf("The administrator %s of %s is created now.\n", c.AdminEmail, c.Name)
+			var err error
+			if password, err = askAdminPassword(p); err != nil {
+				return err
+			}
+		}
+		createErr := c.create(ctx, s, password, state.CustomerDB)
+		if createErr != nil && !companyCreatedWithoutManagedDB(createErr) {
+			return createErr
+		}
+		c.Created, c.ManagedDBPending = true, createErr != nil
+		if err := state.save(s); err != nil {
 			return err
 		}
+		if createErr != nil {
+			return fmt.Errorf("%w (the company was created; its built-in customer database is attached when the installation continues)", createErr)
+		}
 	}
-	if err := c.create(ctx, s, password, state.CustomerDB); err != nil {
-		return err
+	if !c.ManagedDBPending {
+		return nil
 	}
-	c.Created = true
+	args := append([]string{"exec", "-T", "api", "/app/bin/spartask-admin"}, ensureManagedDBArgs(c.ID)...)
+	if err := s.composeStream(ctx, nil, os.Stdout, args...); err != nil {
+		return fmt.Errorf("attach the built-in customer database to %s: %w", c.ID, err)
+	}
+	c.ManagedDBPending = false
 	return state.save(s)
 }
 

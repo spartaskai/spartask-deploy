@@ -178,6 +178,7 @@ func filterCustomerDBRoles(r io.Reader, admin string) ([]byte, error) {
 			if m[1] == admin || !isCustomerDBName(m[1]) {
 				continue
 			}
+			// m[1] passed isCustomerDBName (sptk_[a-z0-9_]): safe as a literal and an identifier.
 			fmt.Fprintf(&out, "DO $spartask$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%s') THEN CREATE ROLE %s; END IF; END $spartask$;\n", m[1], m[1])
 			continue
 		}
@@ -240,12 +241,13 @@ func (c customerDBBackup) restore(ctx context.Context, dir string, key []byte) e
 	return nil
 }
 
-// restoreDatabase recreates one company database (open connections are ended) with the access
+// restoreDatabase recreates one company database (WITH (FORCE) ends open connections) with the access
 // the platform gives it, and loads its dump; objects keep their company role as owner.
 func (c customerDBBackup) restoreDatabase(ctx context.Context, staging string, entry customerDBManifestEntry) error {
+	// Names were checked against isCustomerDBName (sptk_[a-z0-9_]) before any statement is built;
+	// identifiers cannot be passed as query parameters.
 	db, role := `"`+entry.Database+`"`, `"`+entry.Owner+`"`
 	statements := []string{
-		fmt.Sprintf(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '%s' AND pid <> pg_backend_pid()`, entry.Database),
 		`DROP DATABASE IF EXISTS ` + db + ` WITH (FORCE)`,
 		`CREATE DATABASE ` + db,
 		`REVOKE ALL ON DATABASE ` + db + ` FROM PUBLIC`,

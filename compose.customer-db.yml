@@ -7,7 +7,7 @@
 # The server sits on its own network (customer); only the app containers join it, so company
 # databases never see the platform database or NATS. Companies reach it through the egress grant
 # in SPARTASK_EGRESS_PRIVATE_GRANTS. Only the api (and spartask-admin, which runs in it) gets the
-# administrator connection; the worker and scheduler never see its password.
+# administrator connection; the worker, scheduler and migrate never see its password.
 #
 # With CUSTOMER_DB_BACKUP=true `spartaskctl backup` includes the company databases (sptk_*, live
 # demo guests left out) and their roles, encrypted like the rest of the backup.
@@ -58,6 +58,11 @@ services:
       # .env reaches every app container (env_file); the administrator password stays with the api.
       CUSTOMER_DB_PASSWORD: ""
     networks: [spartask, customer]
+
+  migrate:
+    environment:
+      # .env reaches every app container (env_file); the administrator password stays with the api.
+      CUSTOMER_DB_PASSWORD: ""
 
 networks:
   customer:

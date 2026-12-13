@@ -466,7 +466,8 @@ func envSliceToMap(items []string) map[string]string {
 
 // The built-in customer database's administrator connection reaches only the api and
 // spartask-admin; the worker gets the loopback port its data source connections need, the scheduler
-// and migrations nothing; with the database off, no process gets any of it.
+// and migrations nothing; with the database off, nothing is derived and settings an operator wrote
+// in .env pass through unchanged (as before the built-in database existed).
 func TestNativeAppEnvForCustomerDB(t *testing.T) {
 	dir := t.TempDir()
 	p := nativePaths{programDir: filepath.Join(dir, "prog"), dataDir: filepath.Join(dir, "data")}
@@ -481,15 +482,16 @@ func TestNativeAppEnvForCustomerDB(t *testing.T) {
 		"CUSTOMER_DB_PASSWORD=customer-secret",
 		"SPARTASK_MANAGED_DB_URL=postgres://stale@db:5432/x",
 	}
-	managedKeys := []string{"SPARTASK_MANAGED_DB_URL", "SPARTASK_MANAGED_DB_HOST", "SPARTASK_MANAGED_DB_PORT",
-		"SPARTASK_MANAGED_DB_SSLMODE", "SPARTASK_MANAGED_DB_LOOPBACK_PORT", "CUSTOMER_DB_PASSWORD"}
 
 	off := parseEnv([]byte(strings.Join(append(base, "SPARTASK_CUSTOMER_DB_ENABLED=false"), "\n")))
 	for _, process := range []string{nativeProcAPI, nativeProcWorker, nativeProcScheduler, nativeProcMigrate, nativeProcAdmin} {
 		kv := envSliceToMap(nativeAppEnvFor(p, off, process))
-		for _, key := range managedKeys {
+		if kv["SPARTASK_MANAGED_DB_URL"] != "postgres://stale@db:5432/x" {
+			t.Fatalf("%s: an operator's SPARTASK_MANAGED_DB_URL must pass through while the built-in database is off, got %q", process, kv["SPARTASK_MANAGED_DB_URL"])
+		}
+		for _, key := range []string{"SPARTASK_MANAGED_DB_HOST", "SPARTASK_MANAGED_DB_PORT", "SPARTASK_MANAGED_DB_SSLMODE", "SPARTASK_MANAGED_DB_LOOPBACK_PORT"} {
 			if _, ok := kv[key]; ok {
-				t.Fatalf("%s gets %s while the built-in customer database is off", process, key)
+				t.Fatalf("%s gets a derived %s while the built-in customer database is off", process, key)
 			}
 		}
 	}

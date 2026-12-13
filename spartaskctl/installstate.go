@@ -44,6 +44,9 @@ type companyState struct {
 	License          string `json:"license"`
 	LicenseInstalled bool   `json:"license_installed"`
 	Created          bool   `json:"created"`
+	// ManagedDBPending: the company was created but its built-in customer database could not be
+	// attached; a continued installation attaches it (spartask-admin company ensure-managed-db).
+	ManagedDBPending bool `json:"managed_db_pending,omitempty"`
 }
 
 func newInstallState(o installOptions) *installState {

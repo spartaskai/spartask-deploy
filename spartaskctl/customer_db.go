@@ -161,6 +161,25 @@ func companyCreateArgs(c *companyState, withManagedDB bool) []string {
 	return args
 }
 
+// exitCompanyCreatedManagedDBPending is spartask-admin company create's exit code when the company
+// was created but its built-in customer database could not be attached.
+const exitCompanyCreatedManagedDBPending = 3
+
+func companyCreatedWithoutManagedDB(err error) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == exitCompanyCreatedManagedDBPending
+}
+
+// ensureManagedDBArgs are spartask-admin's arguments that give a company (empty: the
+// installation's only company) the built-in customer database; repeating them changes nothing.
+func ensureManagedDBArgs(company string) []string {
+	args := []string{"company", "ensure-managed-db"}
+	if company != "" {
+		args = append(args, "-id", company)
+	}
+	return args
+}
+
 const customerDBUsage = "usage: spartaskctl customer-db status | enable [-company ID] | disable [-yes]"
 
 // runCustomerDB answers spartaskctl customer-db status|enable|disable on Docker and Windows Native
@@ -259,13 +278,11 @@ func dockerCustomerDBEnable(ctx context.Context, s stack, env *envFile, company 
 	if err := s.waitHealthy(ctx, "api", 3*time.Minute); err != nil {
 		return err
 	}
+	// Without -company and a recorded first company, spartask-admin picks the installation's only company.
 	id := customerDBCompany(env, company)
-	if id == "" {
-		fmt.Println("Built-in customer database enabled. Give a company its database with: spartaskctl customer-db enable -company <id>")
-		return nil
-	}
-	if err := s.composeStream(ctx, nil, os.Stdout, "exec", "-T", "api", "/app/bin/spartask-admin", "company", "ensure-managed-db", "-id", id); err != nil {
-		return fmt.Errorf("give %s the built-in customer database: %w", id, err)
+	args := append([]string{"exec", "-T", "api", "/app/bin/spartask-admin"}, ensureManagedDBArgs(id)...)
+	if err := s.composeStream(ctx, nil, os.Stdout, args...); err != nil {
+		return fmt.Errorf("give the company the built-in customer database (choose one with -company <id>): %w", err)
 	}
 	return nil
 }
@@ -335,18 +352,15 @@ func nativeCustomerDBEnable(ctx context.Context, s stack, env *envFile, company 
 	if err := nativeRestart(ctx, s); err != nil {
 		return err
 	}
+	// Without -company and a recorded first company, spartask-admin picks the installation's only company.
 	id := customerDBCompany(env, company)
-	if id == "" {
-		fmt.Println("Built-in customer database enabled. Give a company its database with: spartaskctl customer-db enable -company <id>")
-		return nil
-	}
-	cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), "company", "ensure-managed-db", "-id", id)
+	cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), ensureManagedDBArgs(id)...)
 	cmd.Dir = p.dataDir
 	cmd.Env = nativeAppEnvFor(p, env, nativeProcAdmin)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	configureChildProcess(cmd)
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("give %s the built-in customer database: %w", id, err)
+		return fmt.Errorf("give the company the built-in customer database (choose one with -company <id>): %w", err)
 	}
 	return nil
 }

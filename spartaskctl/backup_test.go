@@ -162,7 +162,6 @@ func TestCustomerDBBackupAndRestoreEncrypted(t *testing.T) {
 		`CREATE DATABASE "sptk_acme"`,
 		`REVOKE ALL ON DATABASE "sptk_acme" FROM PUBLIC`,
 		`GRANT CONNECT, CREATE, TEMPORARY ON DATABASE "sptk_acme" TO "sptk_acme"`,
-		`pg_terminate_backend`,
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in\n%s", want, joined)

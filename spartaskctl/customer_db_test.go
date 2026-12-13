@@ -201,3 +201,58 @@ func TestActivationInstallWithoutCustomerDB(t *testing.T) {
 		t.Fatalf(".env: COMPOSE_FILE %q password set %v", env.Get("COMPOSE_FILE"), env.Get("CUSTOMER_DB_PASSWORD") != "")
 	}
 }
+
+// The company was created but its built-in customer database could not be attached: the
+// continued installation does not create the company again, it attaches the database.
+func TestActivationInstallContinuesWithPendingCustomerDB(t *testing.T) {
+	s, bin := installFixture(t)
+	if err := os.WriteFile(filepath.Join(bin, "fail-managed"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	args := append(activationArgs("KOD-1"), "-customer-db")
+	if err := install(ctx, s, args, readyServer()); err == nil || !strings.Contains(err.Error(), "the company was created") {
+		t.Fatalf("first run: %v", err)
+	}
+	state, err := readInstallState(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Company == nil || !state.Company.Created || !state.Company.ManagedDBPending {
+		t.Fatalf("state after the failed attach: %+v", state.Company)
+	}
+	if err := install(ctx, s, args, readyServer()); err != nil {
+		t.Fatalf("continued run: %v", err)
+	}
+	calls := readFile(t, filepath.Join(bin, "calls.log"))
+	if n := strings.Count(calls, " company create "); n != 1 {
+		t.Fatalf("company create ran %d times:\n%s", n, calls)
+	}
+	if !strings.Contains(calls, "company ensure-managed-db -id firma-a-s") {
+		t.Fatalf("the continued installation did not attach the database:\n%s", calls)
+	}
+	if _, err := readInstallState(s); err == nil {
+		t.Fatal("the install state remains after a complete installation")
+	}
+}
+
+func TestInstallCustomerDBNeedsOnPremInstallation(t *testing.T) {
+	if _, err := parseInstallFlags([]string{"-customer-db"}); err == nil || !strings.Contains(err.Error(), "-activation or -web-setup") {
+		t.Fatalf("-customer-db alone: %v", err)
+	}
+	for _, args := range [][]string{{"-customer-db", "-web-setup"}, {"-customer-db", "-activation", "KOD"}} {
+		o, err := parseInstallFlags(args)
+		if err != nil || !o.customerDB {
+			t.Fatalf("%v: %v %v", args, o.customerDB, err)
+		}
+	}
+}
+
+func TestEnsureManagedDBArgs(t *testing.T) {
+	if got := strings.Join(ensureManagedDBArgs("firma"), " "); got != "company ensure-managed-db -id firma" {
+		t.Fatalf("with a company: %q", got)
+	}
+	if got := strings.Join(ensureManagedDBArgs(""), " "); got != "company ensure-managed-db" {
+		t.Fatalf("without a company: %q", got)
+	}
+}

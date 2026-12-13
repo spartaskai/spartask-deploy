@@ -391,10 +391,13 @@ func nativeAppEnvMap(p nativePaths, env *envFile) map[string]string {
 		merged["SPARTASK_WEB_BASE_URL"] = "https://" + domain
 		merged["SPARTASK_REQUIRE_PUBLIC_DOMAIN"] = "true"
 	}
-	// The built-in customer database's administrator password reaches no child as such; the
-	// processes that need the server get what they need below (nativeAppEnvFor).
-	for _, key := range nativeManagedDBKeys {
-		delete(merged, key)
+	// With the built-in customer database, its administrator password reaches no child as such;
+	// the processes that need the server get what they need by role (nativeAppEnvFor). Without it,
+	// managed database settings an operator wrote in .env pass through as before.
+	if nativeCustomerDBEnabled(env) {
+		for _, key := range nativeManagedDBKeys {
+			delete(merged, key)
+		}
 	}
 	return merged
 }

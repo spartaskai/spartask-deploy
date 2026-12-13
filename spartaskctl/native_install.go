@@ -1040,25 +1040,43 @@ func completeNativeCompany(ctx context.Context, s stack, p nativePaths, pr *prom
 			return err
 		}
 	}
-	if c.Created {
-		return nil
-	}
-	if password == "" {
-		var err error
-		if password, err = askAdminPassword(pr); err != nil {
+	if !c.Created {
+		if password == "" {
+			var err error
+			if password, err = askAdminPassword(pr); err != nil {
+				return err
+			}
+		}
+		cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), companyCreateArgs(c, state.CustomerDB)...)
+		cmd.Dir = p.dataDir
+		cmd.Env = appEnv
+		cmd.Stdin = strings.NewReader(password + "\n")
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		configureChildProcess(cmd)
+		createErr := cmd.Run()
+		if createErr != nil && !companyCreatedWithoutManagedDB(createErr) {
+			return fmt.Errorf("create company %s: %w", c.Name, createErr)
+		}
+		c.Created, c.ManagedDBPending = true, createErr != nil
+		if err := saveNativeState(ctx, s, state); err != nil {
 			return err
 		}
+		if createErr != nil {
+			return fmt.Errorf("company %s was created; its built-in customer database is attached when the installation continues: %w", c.Name, createErr)
+		}
 	}
-	cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), companyCreateArgs(c, state.CustomerDB)...)
+	if !c.ManagedDBPending {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), ensureManagedDBArgs(c.ID)...)
 	cmd.Dir = p.dataDir
 	cmd.Env = appEnv
-	cmd.Stdin = strings.NewReader(password + "\n")
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	configureChildProcess(cmd)
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("create company %s: %w", c.Name, err)
+		return fmt.Errorf("attach the built-in customer database to %s: %w", c.ID, err)
 	}
-	c.Created = true
+	c.ManagedDBPending = false
 	return saveNativeState(ctx, s, state)
 }
 
