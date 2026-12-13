@@ -10,6 +10,7 @@
 //	spartaskctl backup                     database dumps + storage + config into backups/
 //	spartaskctl restore <backups/TS>       replace the data with a backup
 //	spartaskctl demo apply <file.json>     create or reset a demo company (users, roles, data sources)
+//	spartaskctl customer-db status|enable|disable  the built-in customer database
 //	spartaskctl native install [flags]     Windows: native Windows service installation (server or local PC)
 package main
 
@@ -39,7 +40,8 @@ Commands:
           [-registry-user U] [-with-marketplace] [-marketplace-url URL] [-backup-job=false] [-y]
                                  first installation in DIR (default: the current directory)
   install -activation CODE -license-server URL [-admin-email E] [-admin-name N]
-          [-tls acme|files] [-cert F -key F] [-company-id ID] [-version V] [-registry-user U] [-y]
+          [-tls acme|files] [-cert F -key F] [-company-id ID] [-version V] [-registry-user U]
+          [-customer-db] [-y]
                                  (-version defaults to the latest SparTask release)
                                  a customer's installation with the code from the on-prem page:
                                  its address, license and company come with the code; the
@@ -48,6 +50,8 @@ Commands:
                                  The server is checked first (nothing is changed when it is not
                                  ready); after a later failure run the same command again: it
                                  continues where it stopped
+                                 -customer-db (also with -web-setup) adds the built-in customer
+                                 database for the first company (off by default)
   update [version] [-marketplace-version V] [-no-backup]
                                  download the release (default: the latest), backup, switch, apply
                                  migrations, health check
@@ -62,6 +66,11 @@ Commands:
   backup                         write backups/<timestamp>/ and keep the newest BACKUP_KEEP
   restore <backups/TS> [-with-config] [-yes]
                                  replace databases and storage with a backup
+  customer-db status|enable [-company ID]|disable [-yes]
+                                 the built-in customer database (a PostgreSQL server of its own
+                                 that gives the first company a database right away): show it,
+                                 turn it on (and give the company its database) or off (its
+                                 data is kept)
   demo apply|check <file.json>   create a demo company or reset it to the file: users,
                                  roles, data sources ("env:NAME" values come from .env)
   system-processes sync          publish the system processes (employees, format profiles)
@@ -166,6 +175,8 @@ func run(ctx context.Context, s stack, command string, args []string) error {
 		return runRestore(ctx, s, args)
 	case "demo":
 		return runDemo(ctx, s, args)
+	case "customer-db":
+		return runCustomerDB(ctx, s, native, args)
 	case "system-processes":
 		if native {
 			return nativeSystemProcesses(ctx, s, args)

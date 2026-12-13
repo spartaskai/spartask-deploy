@@ -1,15 +1,16 @@
-# Managed customer databases on a PostgreSQL server of their own: every guest company of the live
-# demo (and, with SPARTASK_MANAGED_DB_ON_SIGNUP=true, every new company) gets a database and a role
-# here. Enable it by adding this file to COMPOSE_FILE in .env, e.g.
-#   COMPOSE_FILE=compose.yml:compose.customer-db.yml
-# then run `spartaskctl config` and `spartaskctl update`.
+# Managed customer databases on a PostgreSQL server of their own: on-premise, the built-in customer
+# database of the installation's first company (`spartaskctl install -customer-db` or
+# `spartaskctl customer-db enable`, which add this file to COMPOSE_FILE, its password, its backup
+# and its egress grant); on spartask.ai, every guest company of the live demo (and, with
+# SPARTASK_MANAGED_DB_ON_SIGNUP=true, every new company) gets a database and a role here.
 #
 # The server sits on its own network (customer); only the app containers join it, so company
 # databases never see the platform database or NATS. Companies reach it through the egress grant
-# in SPARTASK_EGRESS_PRIVATE_GRANTS (.env.example, "Canlı demo").
+# in SPARTASK_EGRESS_PRIVATE_GRANTS. Only the api (and spartask-admin, which runs in it) gets the
+# administrator connection; the worker and scheduler never see its password.
 #
-# `spartaskctl backup` does not include this server: guest databases are throwaway. Back it up
-# separately before turning on SPARTASK_MANAGED_DB_ON_SIGNUP for real companies.
+# With CUSTOMER_DB_BACKUP=true `spartaskctl backup` includes the company databases (sptk_*, live
+# demo guests left out) and their roles, encrypted like the rest of the backup.
 
 services:
   customer-db:
@@ -24,7 +25,7 @@ services:
       # The administrator owns the server (superuser), so SparTask can close the maintenance
       # databases (postgres, template1) to company roles.
       POSTGRES_USER: ${CUSTOMER_DB_ADMIN_USER:-spartask_customers}
-      POSTGRES_PASSWORD: ${CUSTOMER_DB_PASSWORD:?CUSTOMER_DB_PASSWORD must be set in .env (spartaskctl config generates it)}
+      POSTGRES_PASSWORD: ${CUSTOMER_DB_PASSWORD:?CUSTOMER_DB_PASSWORD must be set in .env (spartaskctl customer-db enable generates it)}
       POSTGRES_DB: ${CUSTOMER_DB_ADMIN_DB:-spartask_customers}
     volumes:
       - ./data/customer-postgres:/var/lib/postgresql/data
@@ -47,9 +48,15 @@ services:
         condition: service_healthy
 
   worker:
+    environment:
+      # .env reaches every app container (env_file); the administrator password stays with the api.
+      CUSTOMER_DB_PASSWORD: ""
     networks: [spartask, customer]
 
   scheduler:
+    environment:
+      # .env reaches every app container (env_file); the administrator password stays with the api.
+      CUSTOMER_DB_PASSWORD: ""
     networks: [spartask, customer]
 
 networks:

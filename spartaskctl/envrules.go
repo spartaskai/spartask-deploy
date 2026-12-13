@@ -20,7 +20,7 @@ type envRule struct {
 	Generate    int    // > 0: random hex of this many bytes when empty
 	InstallOnly bool   // generate only on the first installation (changing it later breaks data)
 	If          string // KEY (non-empty) or KEY=value: the rule applies only then
-	Stack       string // "marketplace": the rule applies only with compose.marketplace.yml
+	Stack       string // "marketplace" or "customer-db": the rule applies only with that part of the stack
 	Values      []string
 	Min         int
 }
@@ -89,7 +89,7 @@ func (r *envRule) annotate(tokens []string) error {
 			}
 			r.If = value
 		case "stack":
-			if value != "marketplace" {
+			if value != "marketplace" && value != "customer-db" {
 				return fmt.Errorf("unknown stack %q", value)
 			}
 			r.Stack = value
@@ -115,14 +115,18 @@ func (r *envRule) annotate(tokens []string) error {
 type envScope struct {
 	env         *envFile // the .env the conditions refer to
 	marketplace bool
+	// customerDB: the built-in customer database runs (compose.customer-db.yml, or the second
+	// PostgreSQL server of a Windows Native installation).
+	customerDB bool
 }
 
 func scopeOf(env *envFile) envScope {
-	return envScope{env: env, marketplace: strings.Contains(env.Get("COMPOSE_FILE"), "compose.marketplace.yml")}
+	return envScope{env: env, marketplace: strings.Contains(env.Get("COMPOSE_FILE"), "compose.marketplace.yml"),
+		customerDB: strings.Contains(env.Get("COMPOSE_FILE"), customerDBComposeFile) || nativeCustomerDBEnabled(env)}
 }
 
 func (r envRule) applies(scope envScope) bool {
-	if r.Stack == "marketplace" && !scope.marketplace {
+	if r.Stack == "marketplace" && !scope.marketplace || r.Stack == "customer-db" && !scope.customerDB {
 		return false
 	}
 	if r.If == "" {

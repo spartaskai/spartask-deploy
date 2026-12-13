@@ -42,6 +42,8 @@ type installOptions struct {
 	// Browser-based first-run setup (/setup?token=...) without embedding passwords in scripts/cloud-init.
 	webSetup  bool
 	acmeEmail string
+	// The built-in customer database (compose.customer-db.yml) for the first company; off by default.
+	customerDB bool
 }
 
 func parseInstallFlags(args []string) (installOptions, error) {
@@ -68,6 +70,7 @@ func parseInstallFlags(args []string) (installOptions, error) {
 	fs.StringVar(&o.companyID, "company-id", "", "with -activation: the company's address id (default: made from its name)")
 	fs.BoolVar(&o.webSetup, "web-setup", false, "skip activation/admin prompts and complete initial setup in the browser via a one-time setup token")
 	fs.StringVar(&o.acmeEmail, "acme-email", "", "with -web-setup and -tls acme: Let's Encrypt contact e-mail address")
+	fs.BoolVar(&o.customerDB, "customer-db", false, "with -activation or -web-setup: also run the built-in customer database and give the first company its database (no external database needed)")
 	err := fs.Parse(args)
 	if err != nil {
 		return o, err
@@ -260,7 +263,7 @@ func completeCompany(ctx context.Context, s stack, p *prompter, state *installSt
 			return err
 		}
 	}
-	if err := c.create(ctx, s, password); err != nil {
+	if err := c.create(ctx, s, password, state.CustomerDB); err != nil {
 		return err
 	}
 	c.Created = true
@@ -314,6 +317,11 @@ func askInstallOptions(p *prompter, o *installOptions) error {
 		}
 	} else if err := askAddressAndTLS(p, o); err != nil {
 		return err
+	}
+	if (o.webSetup || o.activation != "") && !o.customerDB {
+		if o.customerDB, err = p.confirm("Yerleşik müşteri veritabanı kurulsun mu? (harici veritabanı kurmadan hemen kullanmak için)", false); err != nil {
+			return err
+		}
 	}
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 && o.backupCron {
 		if o.backupCron, err = p.confirm("Install a daily backup job (03:30, /etc/cron.d/spartask-backup)?", true); err != nil {
@@ -459,6 +467,11 @@ func buildEnv(s stack, o installOptions) (*envFile, *envFile, error) {
 		setMarketplaceURL(env, o.marketplaceURL)
 	}
 	if !o.marketplace {
+		if o.customerDB {
+			if err := enableCustomerDBEnv(env); err != nil {
+				return nil, nil, err
+			}
+		}
 		// Secrets marked "generate" in the template (database password, SECRET_KEY, tokens ...).
 		if _, err := syncEnv(".env", env, rules, nil, true); err != nil {
 			return nil, nil, err
@@ -481,6 +494,11 @@ func buildEnv(s stack, o installOptions) (*envFile, *envFile, error) {
 	mp.Set("ED25519_PRIVATE_KEY", private)
 	url := "https://" + o.marketplaceDomain
 	env.Set("COMPOSE_FILE", "compose.yml:compose.marketplace.yml")
+	if o.customerDB {
+		if err := enableCustomerDBEnv(env); err != nil {
+			return nil, nil, err
+		}
+	}
 	env.Set("MARKETPLACE_DOMAIN", o.marketplaceDomain)
 	env.Set("MARKETPLACE_VERSION", o.marketplaceVer)
 	env.Set("SPARTASK_MARKETPLACE_URL", url)

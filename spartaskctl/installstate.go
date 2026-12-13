@@ -18,6 +18,9 @@ type installState struct {
 	Activation *pendingActivation `json:"activation,omitempty"` // code not yet exchanged for the license
 	Company    *companyState      `json:"company,omitempty"`    // the activated installation's first company
 	BackupJob  bool               `json:"backup_job"`
+	// CustomerDB keeps the choice of the built-in customer database for a continued installation:
+	// the first company is created with it.
+	CustomerDB bool `json:"customer_db,omitempty"`
 }
 
 // pendingActivation is an activation code and what the installation's first company needs from
@@ -44,7 +47,7 @@ type companyState struct {
 }
 
 func newInstallState(o installOptions) *installState {
-	state := &installState{BackupJob: o.backupCron}
+	state := &installState{BackupJob: o.backupCron, CustomerDB: o.customerDB}
 	if o.activation != "" {
 		state.Activation = &pendingActivation{Code: o.activation, LicenseServer: o.licenseServer, CompanyID: o.companyID,
 			AdminEmail: o.admin.email, AdminName: o.admin.name}
