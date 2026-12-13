@@ -163,34 +163,46 @@ func superviseNative(ctx context.Context, s stack) error {
 	// 1. Initialize PostgreSQL data cluster (under SYSTEM when running as Windows service, or
 	//    with temporary current-user SID grant when running interactively), start PostgreSQL, and
 	//    ensure the configured application database exists.
-	releasePGACL, err := grantTempCurrentUserPostgresAccess(ctx, p.pgDataDir(), p.logsDir())
+	pgDirs := []string{p.pgDataDir(), p.logsDir()}
+	if nativeCustomerDBEnabled(env) {
+		pgDirs = append(pgDirs, p.customerPGDataDir())
+	}
+	releasePGACL, err := grantTempCurrentUserPostgresAccess(ctx, pgDirs...)
 	if err != nil {
 		logf("PostgreSQL ACL setup failed: %v", err)
 		return err
 	}
 	defer releasePGACL()
 
-	logf("ensuring PostgreSQL cluster is initialized")
-	if err := ensureNativePostgresCluster(ctx, p, env); err != nil {
-		logf("PostgreSQL cluster init failed: %v", err)
-		return err
+	servers := []nativePGSpec{platformPGSpec(p, env)}
+	// The built-in customer database is a PostgreSQL server of its own (own data directory and
+	// port), never a database on the platform's server.
+	if nativeCustomerDBEnabled(env) {
+		servers = append(servers, customerPGSpec(p, env))
 	}
-	logf("starting PostgreSQL on 127.0.0.1:%d", nativePGPort(env))
-	if err := startNativePostgres(ctx, p, env); err != nil {
-		logf("PostgreSQL start failed: %v", err)
-		return err
-	}
-	defer func() {
-		logf("stopping PostgreSQL")
-		stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if stopErr := stopNativePostgres(stopCtx, p); stopErr != nil {
-			logf("PostgreSQL stop warning: %v", stopErr)
+	for _, pg := range servers {
+		logf("ensuring %s cluster is initialized", pg.label)
+		if err := ensureNativePostgresCluster(ctx, p, pg); err != nil {
+			logf("%s cluster init failed: %v", pg.label, err)
+			return err
 		}
-	}()
-	if err := ensureNativePostgresDatabase(ctx, p, env); err != nil {
-		logf("PostgreSQL database check/create failed: %v", err)
-		return err
+		logf("starting %s on 127.0.0.1:%d", pg.label, pg.port)
+		if err := startNativePostgres(ctx, p, pg); err != nil {
+			logf("%s start failed: %v", pg.label, err)
+			return err
+		}
+		defer func() {
+			logf("stopping %s", pg.label)
+			stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if stopErr := stopNativePostgres(stopCtx, p, pg); stopErr != nil {
+				logf("%s stop warning: %v", pg.label, stopErr)
+			}
+		}()
+		if err := ensureNativePostgresDatabase(ctx, p, pg); err != nil {
+			logf("%s database check/create failed: %v", pg.label, err)
+			return err
+		}
 	}
 
 	// 2. Start NATS. On Unix we can send `--signal quit=<pidfile>`; on Windows `--signal` expects
@@ -241,18 +253,18 @@ func superviseNative(ctx context.Context, s stack) error {
 	}
 
 	// 3. Run pending schema migrations before starting API / Worker / Scheduler.
-	appEnv := nativeAppEnv(p, env)
+	migrateEnv := nativeAppEnvFor(p, env, nativeProcMigrate)
 	logf("running schema migrations")
-	if err := runNativeMigrate(ctx, p, appEnv); err != nil {
+	if err := runNativeMigrate(ctx, p, migrateEnv); err != nil {
 		logf("migrations failed: %v", err)
 		return err
 	}
 
 	// 4. Start API, Worker, Scheduler, and (in server mode) Caddy.
 	procs := []supervisedProc{
-		{name: "api", bin: p.appBin("api"), dir: p.dataDir, env: appEnv, logPath: p.logPath("api"), stdinEOFStop: true, shutdownTimeout: 20 * time.Second},
-		{name: "worker", bin: p.appBin("worker"), dir: p.dataDir, env: appEnv, logPath: p.logPath("worker"), stdinEOFStop: true, shutdownTimeout: 20 * time.Second},
-		{name: "scheduler", bin: p.appBin("scheduler"), dir: p.dataDir, env: appEnv, logPath: p.logPath("scheduler"), stdinEOFStop: true, shutdownTimeout: 15 * time.Second},
+		{name: "api", bin: p.appBin("api"), dir: p.dataDir, env: nativeAppEnvFor(p, env, nativeProcAPI), logPath: p.logPath("api"), stdinEOFStop: true, shutdownTimeout: 20 * time.Second},
+		{name: "worker", bin: p.appBin("worker"), dir: p.dataDir, env: nativeAppEnvFor(p, env, nativeProcWorker), logPath: p.logPath("worker"), stdinEOFStop: true, shutdownTimeout: 20 * time.Second},
+		{name: "scheduler", bin: p.appBin("scheduler"), dir: p.dataDir, env: nativeAppEnvFor(p, env, nativeProcScheduler), logPath: p.logPath("scheduler"), stdinEOFStop: true, shutdownTimeout: 15 * time.Second},
 	}
 	if nativeMode(env) == nativeModeServer {
 		caddyfile, err := renderNativeCaddyfile(p, env)
@@ -424,24 +436,23 @@ func stopChildGracefully(proc supervisedProc, cmd *exec.Cmd, stdinPipe io.WriteC
 	}
 }
 
-func startNativePostgres(ctx context.Context, p nativePaths, env *envFile) error {
-	if isNativePostgresReady(ctx, p, env) {
+func startNativePostgres(ctx context.Context, p nativePaths, pg nativePGSpec) error {
+	if isNativePostgresReady(ctx, p, pg) {
 		return nil
 	}
-	pgPort := strconv.Itoa(nativePGPort(env))
-	opts := fmt.Sprintf("-h 127.0.0.1 -p %s", pgPort)
+	opts := fmt.Sprintf("-h 127.0.0.1 -p %d", pg.port)
 	// Redirect pg_ctl stdout/stderr to a real file rather than CombinedOutput(): on Windows,
 	// pg_ctl spawns postgres.exe which inherits pipe handles, causing os/exec.CombinedOutput
 	// to block forever waiting for EOF after pg_ctl itself has exited.
-	ctlLogPath := p.logPath("pg_ctl")
+	ctlLogPath := p.logPath(pg.ctlLog)
 	ctlLog, err := os.OpenFile(ctlLogPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", ctlLogPath, err)
 	}
 	cmd := exec.CommandContext(ctx, p.pgBin("pg_ctl"),
 		"start",
-		"-D", p.pgDataDir(),
-		"-l", p.logPath("postgres"),
+		"-D", pg.dataDir,
+		"-l", p.logPath(pg.logName),
 		"-o", opts,
 		"-w",
 		"-t", "60",
@@ -454,20 +465,20 @@ func startNativePostgres(ctx context.Context, p nativePaths, env *envFile) error
 	if runErr != nil {
 		out, readErr := os.ReadFile(ctlLogPath)
 		if readErr != nil {
-			return fmt.Errorf("pg_ctl start: %w", errors.Join(runErr, closeErr))
+			return fmt.Errorf("pg_ctl start (%s): %w", pg.label, errors.Join(runErr, closeErr))
 		}
-		return fmt.Errorf("pg_ctl start: %w: %s", errors.Join(runErr, closeErr), strings.TrimSpace(string(out)))
+		return fmt.Errorf("pg_ctl start (%s): %w: %s", pg.label, errors.Join(runErr, closeErr), strings.TrimSpace(string(out)))
 	}
 	if closeErr != nil {
 		return fmt.Errorf("close %s: %w", ctlLogPath, closeErr)
 	}
-	return waitNativePostgres(ctx, p, env, 30*time.Second)
+	return waitNativePostgres(ctx, p, pg, 30*time.Second)
 }
 
-func stopNativePostgres(ctx context.Context, p nativePaths) error {
+func stopNativePostgres(ctx context.Context, p nativePaths, pg nativePGSpec) error {
 	cmd := exec.CommandContext(ctx, p.pgBin("pg_ctl"),
 		"stop",
-		"-D", p.pgDataDir(),
+		"-D", pg.dataDir,
 		"-m", "fast",
 		"-w",
 		"-t", "30",
@@ -476,7 +487,7 @@ func stopNativePostgres(ctx context.Context, p nativePaths) error {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		// Check pg_ctl status to avoid relying on localized error strings.
-		statusCmd := exec.CommandContext(ctx, p.pgBin("pg_ctl"), "status", "-D", p.pgDataDir())
+		statusCmd := exec.CommandContext(ctx, p.pgBin("pg_ctl"), "status", "-D", pg.dataDir)
 		configureChildProcess(statusCmd)
 		if statusErr := statusCmd.Run(); statusErr != nil {
 			// pg_ctl status exits 3 when no server is running.
@@ -485,7 +496,7 @@ func stopNativePostgres(ctx context.Context, p nativePaths) error {
 				return nil
 			}
 		}
-		return fmt.Errorf("pg_ctl stop: %w: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("pg_ctl stop (%s): %w: %s", pg.label, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -493,30 +504,30 @@ func stopNativePostgres(ctx context.Context, p nativePaths) error {
 // isNativePostgresReady probes PostgreSQL with an authenticated `SELECT 1` via psql rather than
 // pg_isready: libpq's PQping drops the connection during scram-sha-256 negotiation without sending
 // a password, which leaves spurious "FATAL: password authentication failed" lines in postgres.log.
-func isNativePostgresReady(ctx context.Context, p nativePaths, env *envFile) bool {
+func isNativePostgresReady(ctx context.Context, p nativePaths, pg nativePGSpec) bool {
 	cmd := exec.CommandContext(ctx, p.pgBin("psql"),
 		"-h", "127.0.0.1",
-		"-p", strconv.Itoa(nativePGPort(env)),
-		"-U", envOr(env, "DB_USER", "spartask"),
+		"-p", strconv.Itoa(pg.port),
+		"-U", pg.user,
 		"-d", "postgres",
 		"-tAc", "SELECT 1",
 	)
 	cmd.Env = append(os.Environ(),
-		"PGPASSWORD="+env.Get("DB_PASSWORD"),
+		"PGPASSWORD="+pg.password,
 		"PGCONNECT_TIMEOUT=3",
 	)
 	configureChildProcess(cmd)
 	return cmd.Run() == nil
 }
 
-func waitNativePostgres(ctx context.Context, p nativePaths, env *envFile, timeout time.Duration) error {
+func waitNativePostgres(ctx context.Context, p nativePaths, pg nativePGSpec, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
-		if isNativePostgresReady(ctx, p, env) {
+		if isNativePostgresReady(ctx, p, pg) {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("PostgreSQL on 127.0.0.1:%d did not become ready within %s", nativePGPort(env), timeout)
+			return fmt.Errorf("%s on 127.0.0.1:%d did not become ready within %s", pg.label, pg.port, timeout)
 		}
 		select {
 		case <-ctx.Done():

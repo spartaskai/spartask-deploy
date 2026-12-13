@@ -24,7 +24,8 @@ import (
 
 // fakeDocker answers the docker commands an installation and an update run and records them.
 // Files named fail-pull and fail-up make the next `docker compose pull` or `up` fail once; the
-// code EXPIRED is refused.
+// code EXPIRED is refused. A file named fail-managed makes the next company create report a created
+// company without its built-in customer database (exit code 3).
 const fakeDocker = `#!/bin/sh
 d="$FAKE_DOCKER_DIR"
 echo "$*" >> "$d/calls.log"
@@ -45,7 +46,10 @@ case "$*" in
 "compose ps -q api") echo cid ;;
 "inspect "*) echo "running healthy" ;;
 *" license install -f -") cat > "$d/license.in" ;;
-*" company create "*) cat > "$d/company.in" ;;
+*" company create "*)
+	cat > "$d/company.in"
+	if [ -e "$d/fail-managed" ]; then rm "$d/fail-managed"; echo "managed database unreachable" >&2; exit 3; fi
+	;;
 esac
 exit 0
 `

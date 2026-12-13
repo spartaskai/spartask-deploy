@@ -59,6 +59,7 @@ func runNativePreflight(ctx context.Context, s stack, args []string) error {
 	port := fs.Int("port", defaultNativeLocalAPIPort, "HTTP port for local mode")
 	lan := fs.Bool("lan", false, "check Windows network profile for private LAN access")
 	licenseServer := fs.String("license-server", defaultNativeLicenseServer, "license server URL to check reachability and clock skew (empty to skip)")
+	customerDB := fs.Bool("customer-db", false, "also check the built-in customer database's port (127.0.0.1:54330)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -87,6 +88,11 @@ func runNativePreflight(ctx context.Context, s stack, args []string) error {
 	}
 	if err := checkNativeBasePorts(m); err != nil {
 		return err
+	}
+	if *customerDB {
+		if err := checkNativeCustomerDBPort(); err != nil {
+			return err
+		}
 	}
 	if m == nativeModeLocal {
 		if err := checkPortFree(fmt.Sprintf("127.0.0.1:%d", *port)); err != nil {
@@ -250,10 +256,18 @@ func nativeStatus(ctx context.Context, s stack) error {
 			fmt.Printf("  API:      unreachable (%v)\n", doErr)
 		}
 	}
-	if isNativePostgresReady(ctx, p, env) {
+	if isNativePostgresReady(ctx, p, platformPGSpec(p, env)) {
 		fmt.Printf("  Database: ready (PostgreSQL on 127.0.0.1:%d)\n", nativePGPort(env))
 	} else {
 		fmt.Printf("  Database: not ready (127.0.0.1:%d)\n", nativePGPort(env))
+	}
+	switch {
+	case !nativeCustomerDBEnabled(env):
+		fmt.Printf("  Customer DB: disabled\n")
+	case isNativePostgresReady(ctx, p, customerPGSpec(p, env)):
+		fmt.Printf("  Customer DB: ready (PostgreSQL on 127.0.0.1:%d)\n", nativeCustomerPGPort(env))
+	default:
+		fmt.Printf("  Customer DB: not ready (127.0.0.1:%d)\n", nativeCustomerPGPort(env))
 	}
 	return nil
 }
@@ -274,7 +288,7 @@ func nativeLogs(ctx context.Context, s stack, args []string) error {
 	path := p.logPath(service)
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("read %s: %w (available services: service, postgres, nats, migrate, api, worker, scheduler, caddy)", path, err)
+		return fmt.Errorf("read %s: %w (available services: service, postgres, customer-postgres, nats, migrate, api, worker, scheduler, caddy)", path, err)
 	}
 	lines := strings.Split(strings.TrimRight(string(data), "\r\n"), "\n")
 	if len(lines) > 200 {
@@ -346,6 +360,12 @@ func nativeBackup(ctx context.Context, s stack) (string, error) {
 	}); err != nil {
 		return "", err
 	}
+	if customerDBBackupEnabled(env) && nativeCustomerDBEnabled(env) {
+		c := newCustomerDBBackup(env, nativeCustomerDBTool(p, env))
+		if err := c.backup(ctx, dir, key); err != nil {
+			return "", err
+		}
+	}
 	ok = true
 	keep, err := strconv.Atoi(envOr(env, "BACKUP_KEEP", "14"))
 	if err != nil || keep < 1 {
@@ -388,6 +408,19 @@ func nativeRestore(ctx context.Context, s stack, args []string) error {
 	if err != nil {
 		return err
 	}
+	// A backup with the built-in customer database restores only where it runs; checked before the
+	// service stops (and again after -with-config brings back the backup's .env). Older backups and
+	// installations without it skip this.
+	withCustomerDB := backupHasCustomerDB(dir)
+	if withCustomerDB && !*withConfig {
+		current, err := loadInstalledEnv(s)
+		if err != nil {
+			return err
+		}
+		if !nativeCustomerDBEnabled(current) {
+			return errCustomerDBDisabled
+		}
+	}
 
 	fmt.Println("Stopping SparTask service...")
 	if err := winServiceStop(ctx); err != nil {
@@ -402,26 +435,44 @@ func nativeRestore(ctx context.Context, s stack, args []string) error {
 	if err != nil {
 		return err
 	}
+	if withCustomerDB && !nativeCustomerDBEnabled(env) {
+		return errCustomerDBDisabled
+	}
 	p, err := resolveNativePaths(s, env)
 	if err != nil {
 		return err
 	}
-	releasePGACL, err := grantTempCurrentUserPostgresAccess(ctx, p.pgDataDir(), p.logsDir())
+	servers := []nativePGSpec{platformPGSpec(p, env)}
+	pgDirs := []string{p.pgDataDir(), p.logsDir()}
+	if withCustomerDB {
+		servers = append(servers, customerPGSpec(p, env))
+		pgDirs = append(pgDirs, p.customerPGDataDir())
+	}
+	releasePGACL, err := grantTempCurrentUserPostgresAccess(ctx, pgDirs...)
 	if err != nil {
 		return err
 	}
 	defer releasePGACL()
-	if err := startNativePostgres(ctx, p, env); err != nil {
-		return err
-	}
 	restoreErr := func() error {
-		defer func() {
-			stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if stopErr := stopNativePostgres(stopCtx, p); stopErr != nil {
-				fmt.Fprintf(os.Stderr, "warning: stop temporary PostgreSQL after restore: %v\n", stopErr)
+		// Temporary PostgreSQL servers for the restore, stopped again before the service starts.
+		for _, pg := range servers {
+			if err := ensureNativePostgresCluster(ctx, p, pg); err != nil {
+				return err
 			}
-		}()
+			if err := startNativePostgres(ctx, p, pg); err != nil {
+				return err
+			}
+			defer func() {
+				stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if stopErr := stopNativePostgres(stopCtx, p, pg); stopErr != nil {
+					fmt.Fprintf(os.Stderr, "warning: stop temporary %s after restore: %v\n", pg.label, stopErr)
+				}
+			}()
+			if err := ensureNativePostgresDatabase(ctx, p, pg); err != nil {
+				return err
+			}
+		}
 		dbUser, dbName := envOr(env, "DB_USER", "spartask"), envOr(env, "DB_NAME", "spartask")
 		dumpReader, err := openBackupFile(dir, "spartask.dump", key)
 		if err != nil {
@@ -449,7 +500,13 @@ func nativeRestore(ctx context.Context, s stack, args []string) error {
 		if err := os.MkdirAll(p.storageDir(), 0o755); err != nil {
 			return err
 		}
-		return untarBackup(dir, "storage.tar.gz", key, p.storageDir())
+		if err := untarBackup(dir, "storage.tar.gz", key, p.storageDir()); err != nil {
+			return err
+		}
+		if withCustomerDB {
+			return newCustomerDBBackup(env, nativeCustomerDBTool(p, env)).restore(ctx, dir, key)
+		}
+		return nil
 	}()
 	if restoreErr != nil {
 		return restoreErr
@@ -470,7 +527,7 @@ func nativeLicense(ctx context.Context, s stack, args []string) error {
 	if err != nil {
 		return err
 	}
-	appEnv := nativeAppEnv(p, env)
+	appEnv := nativeAppEnvFor(p, env, nativeProcAdmin)
 	switch {
 	case len(args) == 1 && (args[0] == "show" || args[0] == "renew"):
 		cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), "license", args[0])
@@ -510,7 +567,7 @@ func nativeSystemProcesses(ctx context.Context, s stack, args []string) error {
 	}
 	cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), "system-processes", "sync")
 	cmd.Dir = p.dataDir
-	cmd.Env = nativeAppEnv(p, env)
+	cmd.Env = nativeAppEnvFor(p, env, nativeProcAdmin)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	configureChildProcess(cmd)
 	return cmd.Run()

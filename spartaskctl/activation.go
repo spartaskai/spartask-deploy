@@ -286,9 +286,9 @@ func (c *companyState) installLicense(ctx context.Context, s stack) error {
 
 // create creates the company with its administrator in the running stack. The password reaches
 // spartask-admin on standard input.
-func (c *companyState) create(ctx context.Context, s stack, password string) error {
-	if err := s.composeStream(ctx, strings.NewReader(password+"\n"), os.Stdout, "exec", "-T", "api", "/app/bin/spartask-admin", "company", "create",
-		"-id", c.ID, "-name", c.Name, "-admin-email", c.AdminEmail, "-admin-name", c.AdminName); err != nil {
+func (c *companyState) create(ctx context.Context, s stack, password string, withManagedDB bool) error {
+	args := append([]string{"exec", "-T", "api", "/app/bin/spartask-admin"}, companyCreateArgs(c, withManagedDB)...)
+	if err := s.composeStream(ctx, strings.NewReader(password+"\n"), os.Stdout, args...); err != nil {
 		return fmt.Errorf("create the company: %w", err)
 	}
 	return nil

@@ -20,12 +20,13 @@ const (
 	nativeModeAuto    = "auto"
 	nativeServiceName = "SparTask"
 
-	defaultNativePGPort        = 54329
-	defaultNativeNATSPort      = 42229
-	defaultNativeLocalAPIPort  = 8080
-	defaultNativeServerAPIPort = 18080
-	defaultNativeLicenseServer = "https://accounts.spartask.ai"
-	nativeInstallURLMarker     = "install-url.txt"
+	defaultNativePGPort         = 54329
+	defaultNativeCustomerPGPort = 54330
+	defaultNativeNATSPort       = 42229
+	defaultNativeLocalAPIPort   = 8080
+	defaultNativeServerAPIPort  = 18080
+	defaultNativeLicenseServer  = "https://accounts.spartask.ai"
+	nativeInstallURLMarker      = "install-url.txt"
 )
 
 // detectNativeStack reports whether the installation directory s runs in native (non-Docker)
@@ -98,7 +99,10 @@ func (p nativePaths) templateEnv() string {
 	return filepath.Join(p.programDir, "templates", ".env.example")
 }
 
-func (p nativePaths) pgDataDir() string    { return filepath.Join(p.dataDir, "data", "postgres") }
+func (p nativePaths) pgDataDir() string { return filepath.Join(p.dataDir, "data", "postgres") }
+func (p nativePaths) customerPGDataDir() string {
+	return filepath.Join(p.dataDir, "data", "customer-postgres")
+}
 func (p nativePaths) natsDataDir() string  { return filepath.Join(p.dataDir, "data", "nats") }
 func (p nativePaths) storageDir() string   { return filepath.Join(p.dataDir, "data", "storage") }
 func (p nativePaths) downloadsDir() string { return filepath.Join(p.dataDir, "data", "downloads") }
@@ -253,6 +257,52 @@ func nativePGPort(env *envFile) int {
 	return nativeIntSetting(env, "SPARTASK_PG_PORT", defaultNativePGPort)
 }
 
+// nativeCustomerPGPort is the 127.0.0.1 port of the built-in customer PostgreSQL server.
+func nativeCustomerPGPort(env *envFile) int {
+	return nativeIntSetting(env, "SPARTASK_CUSTOMER_PG_PORT", defaultNativeCustomerPGPort)
+}
+
+// nativeCustomerDBEnabled reports whether the installation runs the built-in customer database
+// (a second PostgreSQL server; off unless chosen at install or with spartaskctl customer-db enable).
+func nativeCustomerDBEnabled(env *envFile) bool {
+	return strings.TrimSpace(env.Get("SPARTASK_CUSTOMER_DB_ENABLED")) == "true"
+}
+
+// nativeCustomerDatabaseURL is the administrator connection to the built-in customer database.
+func nativeCustomerDatabaseURL(env *envFile) string {
+	user := url.UserPassword(envOr(env, "CUSTOMER_DB_ADMIN_USER", defaultCustomerDBAdminUser), env.Get("CUSTOMER_DB_PASSWORD"))
+	dbName := envOr(env, "CUSTOMER_DB_ADMIN_DB", defaultCustomerDBAdminDB)
+	return fmt.Sprintf("postgres://%s@127.0.0.1:%d/%s?sslmode=disable", user.String(), nativeCustomerPGPort(env), dbName)
+}
+
+// nativePGSpec is one PostgreSQL server of a native installation: the platform database, or the
+// built-in customer database. Each has its own data directory, port, superuser and logs.
+type nativePGSpec struct {
+	label    string // for messages
+	logName  string // postgres.log, customer-postgres.log
+	ctlLog   string // pg_ctl.log, customer-pg_ctl.log
+	dataDir  string
+	port     int
+	user     string
+	password string
+	database string
+	pwFile   string // temporary initdb password file name under data/
+}
+
+func platformPGSpec(p nativePaths, env *envFile) nativePGSpec {
+	return nativePGSpec{label: "PostgreSQL", logName: "postgres", ctlLog: "pg_ctl", dataDir: p.pgDataDir(),
+		port: nativePGPort(env), user: envOr(env, "DB_USER", "spartask"), password: env.Get("DB_PASSWORD"),
+		database: envOr(env, "DB_NAME", "spartask"), pwFile: ".pg-init-pw.tmp"}
+}
+
+func customerPGSpec(p nativePaths, env *envFile) nativePGSpec {
+	return nativePGSpec{label: "customer PostgreSQL", logName: "customer-postgres", ctlLog: "customer-pg_ctl",
+		dataDir: p.customerPGDataDir(), port: nativeCustomerPGPort(env),
+		user:     envOr(env, "CUSTOMER_DB_ADMIN_USER", defaultCustomerDBAdminUser),
+		password: env.Get("CUSTOMER_DB_PASSWORD"),
+		database: envOr(env, "CUSTOMER_DB_ADMIN_DB", defaultCustomerDBAdminDB), pwFile: ".customer-pg-init-pw.tmp"}
+}
+
 func nativeNATSPort(env *envFile) int {
 	return nativeIntSetting(env, "SPARTASK_NATS_PORT", defaultNativeNATSPort)
 }
@@ -288,10 +338,10 @@ func nativeDatabaseURL(env *envFile) string {
 	return fmt.Sprintf("postgres://%s@127.0.0.1:%d/%s?sslmode=disable", user.String(), nativePGPort(env), dbName)
 }
 
-// nativeAppEnv builds the complete environment passed to native SparTask child binaries (api,
-// worker, scheduler, migrate, spartask-admin). Derived values override .env entries, mirroring
+// nativeAppEnvMap builds the environment passed to native SparTask child binaries (api, worker,
+// scheduler, migrate, spartask-admin). Derived values override .env entries, mirroring
 // compose.yml's x-app-environment section.
-func nativeAppEnv(p nativePaths, env *envFile) []string {
+func nativeAppEnvMap(p nativePaths, env *envFile) map[string]string {
 	merged := map[string]string{}
 	// Inherit minimal OS environment (PATH, SYSTEMROOT, TEMP, etc.).
 	for _, kv := range os.Environ() {
@@ -341,7 +391,77 @@ func nativeAppEnv(p nativePaths, env *envFile) []string {
 		merged["SPARTASK_WEB_BASE_URL"] = "https://" + domain
 		merged["SPARTASK_REQUIRE_PUBLIC_DOMAIN"] = "true"
 	}
+	// The built-in customer database's administrator password and loopback port reach no child as
+	// such, also while it is disabled (its data directory keeps the password); with it enabled the
+	// processes that need the server get what they need by role (nativeAppEnvFor). Without it,
+	// managed database settings an operator wrote in .env for an external server pass through as
+	// before.
+	for _, key := range nativeCustomerDBKeys {
+		delete(merged, key)
+	}
+	if nativeCustomerDBEnabled(env) {
+		for _, key := range nativeManagedDBKeys {
+			delete(merged, key)
+		}
+	}
+	return merged
+}
 
+// nativeCustomerDBKeys belong to the built-in customer database only and are never inherited.
+var nativeCustomerDBKeys = []string{
+	"CUSTOMER_DB_PASSWORD",
+	"SPARTASK_MANAGED_DB_LOOPBACK_PORT",
+}
+
+// nativeManagedDBKeys are the managed database connection settings; with the built-in customer
+// database they are handed to child processes by role only.
+var nativeManagedDBKeys = []string{
+	"SPARTASK_MANAGED_DB_URL",
+	"SPARTASK_MANAGED_DB_HOST",
+	"SPARTASK_MANAGED_DB_PORT",
+	"SPARTASK_MANAGED_DB_SSLMODE",
+}
+
+// Child processes of a native installation, as nativeAppEnvFor tells them apart.
+const (
+	nativeProcAPI       = "api"
+	nativeProcWorker    = "worker"
+	nativeProcScheduler = "scheduler"
+	nativeProcMigrate   = "migrate"
+	nativeProcAdmin     = "spartask-admin"
+)
+
+// nativeAppEnv is the environment shared by every native child process, without the built-in
+// customer database settings.
+func nativeAppEnv(p nativePaths, env *envFile) []string {
+	return envMapToSlice(nativeAppEnvMap(p, env))
+}
+
+// nativeAppEnvFor is the environment of one child process. With the built-in customer database
+// the api and spartask-admin get its administrator connection (they open company databases), the
+// worker only the loopback port its data source connections may reach, and the scheduler and
+// migrations nothing of it. Companies created after setup never get a database automatically
+// (SPARTASK_MANAGED_DB_ON_SIGNUP=false).
+func nativeAppEnvFor(p nativePaths, env *envFile, process string) []string {
+	merged := nativeAppEnvMap(p, env)
+	if nativeCustomerDBEnabled(env) {
+		port := strconv.Itoa(nativeCustomerPGPort(env))
+		switch process {
+		case nativeProcAPI, nativeProcAdmin:
+			merged["SPARTASK_MANAGED_DB_URL"] = nativeCustomerDatabaseURL(env)
+			merged["SPARTASK_MANAGED_DB_HOST"] = "127.0.0.1"
+			merged["SPARTASK_MANAGED_DB_PORT"] = port
+			merged["SPARTASK_MANAGED_DB_SSLMODE"] = "disable"
+			merged["SPARTASK_MANAGED_DB_LOOPBACK_PORT"] = port
+			merged["SPARTASK_MANAGED_DB_ON_SIGNUP"] = "false"
+		case nativeProcWorker:
+			merged["SPARTASK_MANAGED_DB_LOOPBACK_PORT"] = port
+		}
+	}
+	return envMapToSlice(merged)
+}
+
+func envMapToSlice(merged map[string]string) []string {
 	out := make([]string, 0, len(merged))
 	for k, v := range merged {
 		out = append(out, k+"="+v)

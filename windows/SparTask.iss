@@ -60,6 +60,7 @@ turkish.ModeLocal=Kişisel Bilgisayar / Yerel Deneme (Localhost)
 turkish.ModeLocalHint=Port 80/443 gerekmez; accounts.spartask.ai/onprem adresinde http://localhost:8080 için aldığınız kodla hemen açılır.
 turkish.ModeLocalLanCheck=Aynı Wi-Fi/ofis ağındaki telefon ve bilgisayarlardan erişime izin ver (yalnızca Özel ağ)
 turkish.ModeWebSetupCheck=İlk kurulumu tarayıcıda tamamla (Önerilen — lisans, firma ve yönetici tarayıcıda açılır)
+turkish.ModeCustomerDBCheck=Yerleşik müşteri veritabanı oluştur (harici veritabanı kurmadan hemen kullanmak için)
 turkish.NetDomainLabel=Alan Adı (ör. spartask.firmaniz.com.tr):
 turkish.NetAcmeEmailLabel=Let's Encrypt E-posta Adresi (Let's Encrypt seçiliyse):
 turkish.ErrDomainRequired=Sunucu modunda tarayıcı kurulumu için geçerli bir alan adı girin.
@@ -119,6 +120,7 @@ english.ModeLocal=Personal PC / Local Evaluation (Localhost)
 english.ModeLocalHint=No port 80/443 needed; uses an activation code registered for http://localhost:8080.
 english.ModeLocalLanCheck=Allow access from phones and PCs on the same Wi-Fi/office network (Private network only)
 english.ModeWebSetupCheck=Complete initial setup in the browser (Recommended — activate license and create admin in browser)
+english.ModeCustomerDBCheck=Create built-in customer database (start immediately without setting up an external database)
 english.NetDomainLabel=Domain (e.g. spartask.company.com):
 english.NetAcmeEmailLabel=Let's Encrypt E-mail (when Let's Encrypt is selected):
 english.ErrDomainRequired=Please enter a valid domain name for server browser setup.
@@ -196,6 +198,7 @@ var
   RadioLocal: TNewRadioButton;
   LocalLanCheck: TNewCheckBox;
   WebSetupCheck: TNewCheckBox;
+  CustomerDBCheck: TNewCheckBox;
 
   ActivationPage: TInputQueryWizardPage;
 
@@ -432,6 +435,15 @@ begin
   WebSetupCheck.Top := LocalLanCheck.Top + LocalLanCheck.Height + ScaleY(14);
   WebSetupCheck.Width := ModePage.SurfaceWidth;
   WebSetupCheck.Checked := True;
+
+  { Opt-in: a second PostgreSQL server (127.0.0.1:54330) gives the first company a database. }
+  CustomerDBCheck := TNewCheckBox.Create(ModePage);
+  CustomerDBCheck.Parent := ModePage.Surface;
+  CustomerDBCheck.Caption := CustomMessage('ModeCustomerDBCheck');
+  CustomerDBCheck.Left := 0;
+  CustomerDBCheck.Top := WebSetupCheck.Top + WebSetupCheck.Height + ScaleY(8);
+  CustomerDBCheck.Width := ModePage.SurfaceWidth;
+  CustomerDBCheck.Checked := False;
 
   { Page 2: Activation Code (company name and URL/port are fetched from this code) }
   ActivationPage := CreateInputQueryPage(ModePage.ID, CustomMessage('ActTitle'), CustomMessage('ActSubTitle'), CustomMessage('ActDesc'));
@@ -794,6 +806,8 @@ begin
   Params := '-dir ' + QuoteArg(DataDir()) + ' native preflight -mode ' + ModeVal;
   if (ModeVal = 'local') and LocalLanCheck.Checked then
     Params := Params + ' -lan';
+  if CustomerDBCheck.Checked then
+    Params := Params + ' -customer-db';
   if (not Exec(ExePath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
   begin
     LastInstallError := CustomMessage('ErrPreflightFailed');
@@ -822,6 +836,8 @@ begin
     end
     else if LocalLanCheck.Checked then
       Params := Params + ' -lan';
+    if CustomerDBCheck.Checked then
+      Params := Params + ' -customer-db=true';
 
     if Exec(ExePath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
       ProvisionOK := True
@@ -858,6 +874,8 @@ begin
   end
   else if LocalLanCheck.Checked then
     Params := Params + ' -lan';
+  if CustomerDBCheck.Checked then
+    Params := Params + ' -customer-db=true';
 
   if BackupCheckBox.Checked then
     Params := Params + ' -backup-job=true'

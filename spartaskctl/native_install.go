@@ -45,6 +45,9 @@ type nativeInstallOptions struct {
 	admin         adminAccount
 	backupJob     bool
 	assumeYes     bool
+	// customerDB runs the built-in customer database (a second PostgreSQL server on
+	// 127.0.0.1:54330) for the first company; off by default.
+	customerDB bool
 }
 
 func runNative(ctx context.Context, s stack, args []string) error {
@@ -103,6 +106,7 @@ func parseNativeInstallFlags(args []string) (nativeInstallOptions, error) {
 	fs.StringVar(&o.admin.name, "admin-name", "", "administrator full name")
 	fs.BoolVar(&o.backupJob, "backup-job", true, "install the daily 03:30 Windows Task Scheduler backup job")
 	fs.BoolVar(&o.assumeYes, "y", false, "non-interactive: use flags and SPARTASK_ADMIN_PASSWORD")
+	fs.BoolVar(&o.customerDB, "customer-db", false, "also run the built-in customer database (PostgreSQL on 127.0.0.1:54330) and give the first company its database")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -348,6 +352,11 @@ func runNativeInstall(ctx context.Context, s stack, args []string) error {
 	if err := checkNativeBasePorts(o.mode); err != nil {
 		return err
 	}
+	if o.customerDB {
+		if err := checkNativeCustomerDBPort(); err != nil {
+			return err
+		}
+	}
 	if o.mode == nativeModeLocal && o.activation == "" {
 		if err := checkPortFree(fmt.Sprintf("127.0.0.1:%d", o.port)); err != nil {
 			return fmt.Errorf("selected SparTask port %d is in use (choose another port): %w", o.port, err)
@@ -376,6 +385,7 @@ func runNativeInstall(ctx context.Context, s stack, args []string) error {
 		companyID:     o.companyID,
 		admin:         o.admin,
 		backupCron:    o.backupJob,
+		customerDB:    o.customerDB,
 	})
 	if err := saveNativeState(ctx, s, state); err != nil {
 		return err
@@ -839,6 +849,14 @@ func checkNativeBasePorts(mode string) error {
 	return nil
 }
 
+// checkNativeCustomerDBPort checks the built-in customer database's port before it is chosen.
+func checkNativeCustomerDBPort() error {
+	if err := checkPortFree(fmt.Sprintf("127.0.0.1:%d", defaultNativeCustomerPGPort)); err != nil {
+		return fmt.Errorf("built-in customer database port conflict: %w", err)
+	}
+	return nil
+}
+
 func buildNativeEnv(p nativePaths, o nativeInstallOptions) (*envFile, error) {
 	env, err := readEnvFile(p.templateEnv())
 	if err != nil {
@@ -900,6 +918,11 @@ func buildNativeEnv(p nativePaths, o nativeInstallOptions) (*envFile, error) {
 			env.Set("SPARTASK_SITES", o.domain)
 			env.Set("SPARTASK_WEB_BASE_URL", "https://"+o.domain)
 			env.Set("SPARTASK_EGRESS_ALLOW_PRIVATE", "true")
+		}
+	}
+	if o.customerDB {
+		if err := enableNativeCustomerDBEnv(env); err != nil {
+			return nil, err
 		}
 	}
 	if _, err := syncEnv(".env", env, rules, nil, true); err != nil {
@@ -1001,7 +1024,7 @@ func applyNativeActivation(env *envFile, a pendingActivation, answer activationA
 
 func completeNativeCompany(ctx context.Context, s stack, p nativePaths, pr *prompter, env *envFile, state *installState, password string) error {
 	c := state.Company
-	appEnv := nativeAppEnv(p, env)
+	appEnv := nativeAppEnvFor(p, env, nativeProcAdmin)
 	if !c.LicenseInstalled {
 		cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), "license", "install", "-f", "-")
 		cmd.Dir = p.dataDir
@@ -1017,41 +1040,63 @@ func completeNativeCompany(ctx context.Context, s stack, p nativePaths, pr *prom
 			return err
 		}
 	}
-	if c.Created {
-		return nil
-	}
-	if password == "" {
-		var err error
-		if password, err = askAdminPassword(pr); err != nil {
+	if !c.Created {
+		if password == "" {
+			var err error
+			if password, err = askAdminPassword(pr); err != nil {
+				return err
+			}
+		}
+		cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), companyCreateArgs(c, state.CustomerDB)...)
+		cmd.Dir = p.dataDir
+		cmd.Env = appEnv
+		cmd.Stdin = strings.NewReader(password + "\n")
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		configureChildProcess(cmd)
+		createErr := cmd.Run()
+		if createErr != nil && !companyCreatedWithoutManagedDB(createErr) {
+			return fmt.Errorf("create company %s: %w", c.Name, createErr)
+		}
+		c.Created, c.ManagedDBPending = true, createErr != nil
+		if err := saveNativeState(ctx, s, state); err != nil {
 			return err
 		}
+		if createErr != nil {
+			return fmt.Errorf("company %s was created; its built-in customer database is attached when the installation continues: %w", c.Name, createErr)
+		}
 	}
-	cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), "company", "create",
-		"-id", c.ID, "-name", c.Name, "-admin-email", c.AdminEmail, "-admin-name", c.AdminName)
+	if !c.ManagedDBPending {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), ensureManagedDBArgs(c.ID)...)
 	cmd.Dir = p.dataDir
 	cmd.Env = appEnv
-	cmd.Stdin = strings.NewReader(password + "\n")
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	configureChildProcess(cmd)
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("create company %s: %w", c.Name, err)
+		return fmt.Errorf("attach the built-in customer database to %s: %w", c.ID, err)
 	}
-	c.Created = true
+	c.ManagedDBPending = false
 	return saveNativeState(ctx, s, state)
 }
 
 // ensureNativePostgresCluster runs initdb once when PG_VERSION is missing. It is called by the
 // Windows service supervisor under LocalSystem (never affected by Windows admin token stripping).
-func ensureNativePostgresCluster(ctx context.Context, p nativePaths, env *envFile) error {
-	pgVersionFile := filepath.Join(p.pgDataDir(), "PG_VERSION")
+// Every connection must authenticate (scram-sha-256); the server listens on 127.0.0.1 only
+// (startNativePostgres).
+func ensureNativePostgresCluster(ctx context.Context, p nativePaths, pg nativePGSpec) error {
+	pgVersionFile := filepath.Join(pg.dataDir, "PG_VERSION")
 	if fileExists(pgVersionFile) {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(p.pgDataDir()), 0o700); err != nil {
+	if pg.password == "" {
+		return fmt.Errorf("initialize %s: the superuser password is empty", pg.label)
+	}
+	if err := os.MkdirAll(filepath.Dir(pg.dataDir), 0o700); err != nil {
 		return err
 	}
-	pwFile := filepath.Join(p.dataDir, "data", ".pg-init-pw.tmp")
-	if err := os.WriteFile(pwFile, []byte(env.Get("DB_PASSWORD")+"\n"), 0o600); err != nil {
+	pwFile := filepath.Join(p.dataDir, "data", pg.pwFile)
+	if err := os.WriteFile(pwFile, []byte(pg.password+"\n"), 0o600); err != nil {
 		return fmt.Errorf("write temporary postgres password file: %w", err)
 	}
 	defer func() {
@@ -1060,10 +1105,9 @@ func ensureNativePostgresCluster(ctx context.Context, p nativePaths, env *envFil
 		}
 	}()
 
-	dbUser := envOr(env, "DB_USER", "spartask")
 	initCmd := exec.CommandContext(ctx, p.pgBin("initdb"),
-		"-D", p.pgDataDir(),
-		"-U", dbUser,
+		"-D", pg.dataDir,
+		"-U", pg.user,
 		"-E", "UTF8",
 		"--locale=C",
 		"-A", "scram-sha-256",
@@ -1071,28 +1115,28 @@ func ensureNativePostgresCluster(ctx context.Context, p nativePaths, env *envFil
 	)
 	configureChildProcess(initCmd)
 	if out, err := initCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("initdb failed: %w: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("initdb (%s) failed: %w: %s", pg.label, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
-// ensureNativePostgresDatabase verifies the application database exists on the already-running
+// ensureNativePostgresDatabase verifies the server's own database exists on the already-running
 // PostgreSQL instance and creates it if missing.
-func ensureNativePostgresDatabase(ctx context.Context, p nativePaths, env *envFile) error {
-	dbUser := envOr(env, "DB_USER", "spartask")
-	dbName := envOr(env, "DB_NAME", "spartask")
+func ensureNativePostgresDatabase(ctx context.Context, p nativePaths, pg nativePGSpec) error {
+	dbUser := pg.user
+	dbName := pg.database
 	if dbName == "postgres" {
 		return nil
 	}
 	checkSQL := fmt.Sprintf("SELECT 1 FROM pg_database WHERE datname = '%s';", strings.ReplaceAll(dbName, `'`, `''`))
 	checkCmd := exec.CommandContext(ctx, p.pgBin("psql"),
 		"-h", "127.0.0.1",
-		"-p", strconv.Itoa(nativePGPort(env)),
+		"-p", strconv.Itoa(pg.port),
 		"-U", dbUser,
 		"-d", "postgres",
 		"-tAc", checkSQL,
 	)
-	checkCmd.Env = append(os.Environ(), "PGPASSWORD="+env.Get("DB_PASSWORD"))
+	checkCmd.Env = append(os.Environ(), "PGPASSWORD="+pg.password)
 	configureChildProcess(checkCmd)
 	out, err := checkCmd.CombinedOutput()
 	if err != nil {
@@ -1105,13 +1149,13 @@ func ensureNativePostgresDatabase(ctx context.Context, p nativePaths, env *envFi
 	createSQL := fmt.Sprintf(`CREATE DATABASE "%s" OWNER "%s";`, strings.ReplaceAll(dbName, `"`, `""`), strings.ReplaceAll(dbUser, `"`, `""`))
 	psql := exec.CommandContext(ctx, p.pgBin("psql"),
 		"-h", "127.0.0.1",
-		"-p", strconv.Itoa(nativePGPort(env)),
+		"-p", strconv.Itoa(pg.port),
 		"-U", dbUser,
 		"-d", "postgres",
 		"-v", "ON_ERROR_STOP=1",
 		"-c", createSQL,
 	)
-	psql.Env = append(os.Environ(), "PGPASSWORD="+env.Get("DB_PASSWORD"))
+	psql.Env = append(os.Environ(), "PGPASSWORD="+pg.password)
 	configureChildProcess(psql)
 	if out, err := psql.CombinedOutput(); err != nil {
 		return fmt.Errorf("create database %s: %w: %s", dbName, err, strings.TrimSpace(string(out)))

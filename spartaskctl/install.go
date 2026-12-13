@@ -42,6 +42,8 @@ type installOptions struct {
 	// Browser-based first-run setup (/setup?token=...) without embedding passwords in scripts/cloud-init.
 	webSetup  bool
 	acmeEmail string
+	// The built-in customer database (compose.customer-db.yml) for the first company; off by default.
+	customerDB bool
 }
 
 func parseInstallFlags(args []string) (installOptions, error) {
@@ -68,12 +70,17 @@ func parseInstallFlags(args []string) (installOptions, error) {
 	fs.StringVar(&o.companyID, "company-id", "", "with -activation: the company's address id (default: made from its name)")
 	fs.BoolVar(&o.webSetup, "web-setup", false, "skip activation/admin prompts and complete initial setup in the browser via a one-time setup token")
 	fs.StringVar(&o.acmeEmail, "acme-email", "", "with -web-setup and -tls acme: Let's Encrypt contact e-mail address")
+	fs.BoolVar(&o.customerDB, "customer-db", false, "with -activation or -web-setup: also run the built-in customer database and give the first company its database (no external database needed)")
 	err := fs.Parse(args)
 	if err != nil {
 		return o, err
 	}
 	if o.webSetup && strings.TrimSpace(o.activation) != "" {
 		return o, errors.New("-web-setup cannot be combined with -activation")
+	}
+	if o.customerDB && !o.webSetup && strings.TrimSpace(o.activation) == "" {
+		// Only an on-prem installation creates its first company; later ones use customer-db enable.
+		return o, errors.New("-customer-db needs -activation or -web-setup (an existing installation: spartaskctl customer-db enable)")
 	}
 	return o, nil
 }
@@ -250,20 +257,34 @@ func completeCompany(ctx context.Context, s stack, p *prompter, state *installSt
 			return err
 		}
 	}
-	if c.Created {
-		return nil
-	}
-	if password == "" {
-		fmt.Printf("The administrator %s of %s is created now.\n", c.AdminEmail, c.Name)
-		var err error
-		if password, err = askAdminPassword(p); err != nil {
+	if !c.Created {
+		if password == "" {
+			fmt.Printf("The administrator %s of %s is created now.\n", c.AdminEmail, c.Name)
+			var err error
+			if password, err = askAdminPassword(p); err != nil {
+				return err
+			}
+		}
+		createErr := c.create(ctx, s, password, state.CustomerDB)
+		if createErr != nil && !companyCreatedWithoutManagedDB(createErr) {
+			return createErr
+		}
+		c.Created, c.ManagedDBPending = true, createErr != nil
+		if err := state.save(s); err != nil {
 			return err
 		}
+		if createErr != nil {
+			return fmt.Errorf("%w (the company was created; its built-in customer database is attached when the installation continues)", createErr)
+		}
 	}
-	if err := c.create(ctx, s, password); err != nil {
-		return err
+	if !c.ManagedDBPending {
+		return nil
 	}
-	c.Created = true
+	args := append([]string{"exec", "-T", "api", "/app/bin/spartask-admin"}, ensureManagedDBArgs(c.ID)...)
+	if err := s.composeStream(ctx, nil, os.Stdout, args...); err != nil {
+		return fmt.Errorf("attach the built-in customer database to %s: %w", c.ID, err)
+	}
+	c.ManagedDBPending = false
 	return state.save(s)
 }
 
@@ -315,6 +336,9 @@ func askInstallOptions(p *prompter, o *installOptions) error {
 	} else if err := askAddressAndTLS(p, o); err != nil {
 		return err
 	}
+	if err := askCustomerDB(p, o); err != nil {
+		return err
+	}
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 && o.backupCron {
 		if o.backupCron, err = p.confirm("Install a daily backup job (03:30, /etc/cron.d/spartask-backup)?", true); err != nil {
 			return err
@@ -323,6 +347,17 @@ func askInstallOptions(p *prompter, o *installOptions) error {
 		o.backupCron = false
 	}
 	return nil
+}
+
+// askCustomerDB asks an on-prem installation (-activation or -web-setup) whether to run the
+// built-in customer database; the answer defaults to no, and -customer-db skips the question.
+func askCustomerDB(p *prompter, o *installOptions) error {
+	if o.customerDB || (!o.webSetup && o.activation == "") {
+		return nil
+	}
+	var err error
+	o.customerDB, err = p.confirm("Yerleşik müşteri veritabanı kurulsun mu? (harici veritabanı kurmadan hemen kullanmak için)", false)
+	return err
 }
 
 // askAddressAndTLS asks for the domain, the certificate and the marketplace of an installation
@@ -459,6 +494,11 @@ func buildEnv(s stack, o installOptions) (*envFile, *envFile, error) {
 		setMarketplaceURL(env, o.marketplaceURL)
 	}
 	if !o.marketplace {
+		if o.customerDB {
+			if err := enableCustomerDBEnv(env); err != nil {
+				return nil, nil, err
+			}
+		}
 		// Secrets marked "generate" in the template (database password, SECRET_KEY, tokens ...).
 		if _, err := syncEnv(".env", env, rules, nil, true); err != nil {
 			return nil, nil, err
@@ -481,6 +521,11 @@ func buildEnv(s stack, o installOptions) (*envFile, *envFile, error) {
 	mp.Set("ED25519_PRIVATE_KEY", private)
 	url := "https://" + o.marketplaceDomain
 	env.Set("COMPOSE_FILE", "compose.yml:compose.marketplace.yml")
+	if o.customerDB {
+		if err := enableCustomerDBEnv(env); err != nil {
+			return nil, nil, err
+		}
+	}
 	env.Set("MARKETPLACE_DOMAIN", o.marketplaceDomain)
 	env.Set("MARKETPLACE_VERSION", o.marketplaceVer)
 	env.Set("SPARTASK_MARKETPLACE_URL", url)
