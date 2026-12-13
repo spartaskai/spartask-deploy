@@ -483,15 +483,17 @@ func TestNativeAppEnvForCustomerDB(t *testing.T) {
 		"SPARTASK_MANAGED_DB_URL=postgres://stale@db:5432/x",
 	}
 
-	off := parseEnv([]byte(strings.Join(append(base, "SPARTASK_CUSTOMER_DB_ENABLED=false"), "\n")))
+	// Disabled after use: the password stays in .env (its data directory keeps it), a hand-set
+	// loopback port too; neither reaches a child.
+	off := parseEnv([]byte(strings.Join(append(base, "SPARTASK_CUSTOMER_DB_ENABLED=false", "SPARTASK_MANAGED_DB_LOOPBACK_PORT=54330"), "\n")))
 	for _, process := range []string{nativeProcAPI, nativeProcWorker, nativeProcScheduler, nativeProcMigrate, nativeProcAdmin} {
 		kv := envSliceToMap(nativeAppEnvFor(p, off, process))
 		if kv["SPARTASK_MANAGED_DB_URL"] != "postgres://stale@db:5432/x" {
 			t.Fatalf("%s: an operator's SPARTASK_MANAGED_DB_URL must pass through while the built-in database is off, got %q", process, kv["SPARTASK_MANAGED_DB_URL"])
 		}
-		for _, key := range []string{"SPARTASK_MANAGED_DB_HOST", "SPARTASK_MANAGED_DB_PORT", "SPARTASK_MANAGED_DB_SSLMODE", "SPARTASK_MANAGED_DB_LOOPBACK_PORT"} {
+		for _, key := range []string{"SPARTASK_MANAGED_DB_HOST", "SPARTASK_MANAGED_DB_PORT", "SPARTASK_MANAGED_DB_SSLMODE", "SPARTASK_MANAGED_DB_LOOPBACK_PORT", "CUSTOMER_DB_PASSWORD"} {
 			if _, ok := kv[key]; ok {
-				t.Fatalf("%s gets a derived %s while the built-in customer database is off", process, key)
+				t.Fatalf("%s gets %s while the built-in customer database is off", process, key)
 			}
 		}
 	}

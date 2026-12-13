@@ -391,9 +391,14 @@ func nativeAppEnvMap(p nativePaths, env *envFile) map[string]string {
 		merged["SPARTASK_WEB_BASE_URL"] = "https://" + domain
 		merged["SPARTASK_REQUIRE_PUBLIC_DOMAIN"] = "true"
 	}
-	// With the built-in customer database, its administrator password reaches no child as such;
-	// the processes that need the server get what they need by role (nativeAppEnvFor). Without it,
-	// managed database settings an operator wrote in .env pass through as before.
+	// The built-in customer database's administrator password and loopback port reach no child as
+	// such, also while it is disabled (its data directory keeps the password); with it enabled the
+	// processes that need the server get what they need by role (nativeAppEnvFor). Without it,
+	// managed database settings an operator wrote in .env for an external server pass through as
+	// before.
+	for _, key := range nativeCustomerDBKeys {
+		delete(merged, key)
+	}
 	if nativeCustomerDBEnabled(env) {
 		for _, key := range nativeManagedDBKeys {
 			delete(merged, key)
@@ -402,15 +407,19 @@ func nativeAppEnvMap(p nativePaths, env *envFile) map[string]string {
 	return merged
 }
 
-// nativeManagedDBKeys are the built-in customer database settings handed to child processes by
-// role only.
-var nativeManagedDBKeys = []string{
+// nativeCustomerDBKeys belong to the built-in customer database only and are never inherited.
+var nativeCustomerDBKeys = []string{
 	"CUSTOMER_DB_PASSWORD",
+	"SPARTASK_MANAGED_DB_LOOPBACK_PORT",
+}
+
+// nativeManagedDBKeys are the managed database connection settings; with the built-in customer
+// database they are handed to child processes by role only.
+var nativeManagedDBKeys = []string{
 	"SPARTASK_MANAGED_DB_URL",
 	"SPARTASK_MANAGED_DB_HOST",
 	"SPARTASK_MANAGED_DB_PORT",
 	"SPARTASK_MANAGED_DB_SSLMODE",
-	"SPARTASK_MANAGED_DB_LOOPBACK_PORT",
 }
 
 // Child processes of a native installation, as nativeAppEnvFor tells them apart.
