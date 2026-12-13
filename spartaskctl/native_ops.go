@@ -59,6 +59,7 @@ func runNativePreflight(ctx context.Context, s stack, args []string) error {
 	port := fs.Int("port", defaultNativeLocalAPIPort, "HTTP port for local mode")
 	lan := fs.Bool("lan", false, "check Windows network profile for private LAN access")
 	licenseServer := fs.String("license-server", defaultNativeLicenseServer, "license server URL to check reachability and clock skew (empty to skip)")
+	customerDB := fs.Bool("customer-db", false, "also check the built-in customer database's port (127.0.0.1:54330)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -87,6 +88,11 @@ func runNativePreflight(ctx context.Context, s stack, args []string) error {
 	}
 	if err := checkNativeBasePorts(m); err != nil {
 		return err
+	}
+	if *customerDB {
+		if err := checkNativeCustomerDBPort(); err != nil {
+			return err
+		}
 	}
 	if m == nativeModeLocal {
 		if err := checkPortFree(fmt.Sprintf("127.0.0.1:%d", *port)); err != nil {

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -461,4 +462,135 @@ func envSliceToMap(items []string) map[string]string {
 		}
 	}
 	return m
+}
+
+// The built-in customer database's administrator connection reaches only the api and
+// spartask-admin; the worker gets the loopback port its data source connections need, the scheduler
+// and migrations nothing; with the database off, no process gets any of it.
+func TestNativeAppEnvForCustomerDB(t *testing.T) {
+	dir := t.TempDir()
+	p := nativePaths{programDir: filepath.Join(dir, "prog"), dataDir: filepath.Join(dir, "data")}
+	base := []string{
+		"SPARTASK_RUNTIME=native",
+		"SPARTASK_NATIVE_MODE=local",
+		"SPARTASK_PG_PORT=54329",
+		"SPARTASK_NATS_PORT=42229",
+		"DB_USER=spartask",
+		"DB_PASSWORD=secretpass",
+		"DB_NAME=spartask",
+		"CUSTOMER_DB_PASSWORD=customer-secret",
+		"SPARTASK_MANAGED_DB_URL=postgres://stale@db:5432/x",
+	}
+	managedKeys := []string{"SPARTASK_MANAGED_DB_URL", "SPARTASK_MANAGED_DB_HOST", "SPARTASK_MANAGED_DB_PORT",
+		"SPARTASK_MANAGED_DB_SSLMODE", "SPARTASK_MANAGED_DB_LOOPBACK_PORT", "CUSTOMER_DB_PASSWORD"}
+
+	off := parseEnv([]byte(strings.Join(append(base, "SPARTASK_CUSTOMER_DB_ENABLED=false"), "\n")))
+	for _, process := range []string{nativeProcAPI, nativeProcWorker, nativeProcScheduler, nativeProcMigrate, nativeProcAdmin} {
+		kv := envSliceToMap(nativeAppEnvFor(p, off, process))
+		for _, key := range managedKeys {
+			if _, ok := kv[key]; ok {
+				t.Fatalf("%s gets %s while the built-in customer database is off", process, key)
+			}
+		}
+	}
+
+	on := parseEnv([]byte(strings.Join(append(base, "SPARTASK_CUSTOMER_DB_ENABLED=true", "SPARTASK_CUSTOMER_PG_PORT=54330"), "\n")))
+	for _, process := range []string{nativeProcAPI, nativeProcAdmin} {
+		kv := envSliceToMap(nativeAppEnvFor(p, on, process))
+		if kv["SPARTASK_MANAGED_DB_URL"] != "postgres://spartask_customers:customer-secret@127.0.0.1:54330/spartask_customers?sslmode=disable" {
+			t.Fatalf("%s SPARTASK_MANAGED_DB_URL = %q", process, kv["SPARTASK_MANAGED_DB_URL"])
+		}
+		if kv["SPARTASK_MANAGED_DB_HOST"] != "127.0.0.1" || kv["SPARTASK_MANAGED_DB_PORT"] != "54330" || kv["SPARTASK_MANAGED_DB_SSLMODE"] != "disable" ||
+			kv["SPARTASK_MANAGED_DB_LOOPBACK_PORT"] != "54330" || kv["SPARTASK_MANAGED_DB_ON_SIGNUP"] != "false" {
+			t.Fatalf("%s managed database settings: %v", process, kv)
+		}
+		if _, ok := kv["CUSTOMER_DB_PASSWORD"]; ok {
+			t.Fatalf("%s gets CUSTOMER_DB_PASSWORD on its own", process)
+		}
+	}
+	worker := envSliceToMap(nativeAppEnvFor(p, on, nativeProcWorker))
+	if worker["SPARTASK_MANAGED_DB_LOOPBACK_PORT"] != "54330" {
+		t.Fatalf("worker loopback port = %q", worker["SPARTASK_MANAGED_DB_LOOPBACK_PORT"])
+	}
+	for _, process := range []string{nativeProcWorker, nativeProcScheduler, nativeProcMigrate} {
+		kv := envSliceToMap(nativeAppEnvFor(p, on, process))
+		for _, key := range []string{"SPARTASK_MANAGED_DB_URL", "SPARTASK_MANAGED_DB_HOST", "SPARTASK_MANAGED_DB_PORT", "CUSTOMER_DB_PASSWORD"} {
+			if _, ok := kv[key]; ok {
+				t.Fatalf("%s gets %s", process, key)
+			}
+		}
+		if process != nativeProcWorker {
+			if _, ok := kv["SPARTASK_MANAGED_DB_LOOPBACK_PORT"]; ok {
+				t.Fatalf("%s gets SPARTASK_MANAGED_DB_LOOPBACK_PORT", process)
+			}
+		}
+	}
+}
+
+func TestBuildNativeEnvCustomerDB(t *testing.T) {
+	dir := t.TempDir()
+	tmplDir := filepath.Join(dir, "prog", "templates")
+	if err := os.MkdirAll(tmplDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	template, err := os.ReadFile(filepath.Join("..", ".env.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmplDir, ".env.example"), template, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := nativePaths{programDir: filepath.Join(dir, "prog"), dataDir: filepath.Join(dir, "data")}
+	opts := nativeInstallOptions{mode: nativeModeLocal, webSetup: true, version: "1.2.3", port: 8080, licenseServer: "https://accounts.spartask.ai"}
+
+	off, err := buildNativeEnv(p, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nativeCustomerDBEnabled(off) || off.Get("CUSTOMER_DB_PASSWORD") != "" || off.Get("CUSTOMER_DB_BACKUP") != "false" {
+		t.Fatalf("default install: enabled %q password set %v backup %q", off.Get("SPARTASK_CUSTOMER_DB_ENABLED"),
+			off.Get("CUSTOMER_DB_PASSWORD") != "", off.Get("CUSTOMER_DB_BACKUP"))
+	}
+
+	opts.customerDB = true
+	on, err := buildNativeEnv(p, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !nativeCustomerDBEnabled(on) || on.Get("SPARTASK_CUSTOMER_PG_PORT") != "54330" || len(on.Get("CUSTOMER_DB_PASSWORD")) != 48 ||
+		on.Get("CUSTOMER_DB_BACKUP") != "true" || on.Get("SPARTASK_MANAGED_DB_ON_SIGNUP") != "false" {
+		t.Fatalf("-customer-db install: enabled %q port %q password len %d backup %q on-signup %q", on.Get("SPARTASK_CUSTOMER_DB_ENABLED"),
+			on.Get("SPARTASK_CUSTOMER_PG_PORT"), len(on.Get("CUSTOMER_DB_PASSWORD")), on.Get("CUSTOMER_DB_BACKUP"), on.Get("SPARTASK_MANAGED_DB_ON_SIGNUP"))
+	}
+	if strings.Contains(on.Get("COMPOSE_FILE"), customerDBComposeFile) {
+		t.Fatal("a Windows Native installation has no compose files")
+	}
+}
+
+func TestNativeInstallCustomerDBFlag(t *testing.T) {
+	o, err := parseNativeInstallFlags([]string{"-mode", "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.customerDB {
+		t.Fatal("the built-in customer database is off by default")
+	}
+	if o, err = parseNativeInstallFlags([]string{"-mode", "local", "-customer-db=true"}); err != nil || !o.customerDB {
+		t.Fatalf("-customer-db=true: %v %v", o.customerDB, err)
+	}
+}
+
+// Preflight with -customer-db reports a busy 127.0.0.1:54330.
+func TestNativeCustomerDBPortPreflight(t *testing.T) {
+	if err := checkNativeCustomerDBPort(); err != nil {
+		t.Skipf("port %d is in use on this machine: %v", defaultNativeCustomerPGPort, err)
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", defaultNativeCustomerPGPort))
+	if err != nil {
+		t.Skipf("cannot hold port %d: %v", defaultNativeCustomerPGPort, err)
+	}
+	defer ln.Close()
+	if err := checkNativeCustomerDBPort(); err == nil || !strings.Contains(err.Error(), "built-in customer database port conflict") {
+		t.Fatalf("busy port: %v", err)
+	}
 }

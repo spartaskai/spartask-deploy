@@ -45,6 +45,9 @@ type nativeInstallOptions struct {
 	admin         adminAccount
 	backupJob     bool
 	assumeYes     bool
+	// customerDB runs the built-in customer database (a second PostgreSQL server on
+	// 127.0.0.1:54330) for the first company; off by default.
+	customerDB bool
 }
 
 func runNative(ctx context.Context, s stack, args []string) error {
@@ -103,6 +106,7 @@ func parseNativeInstallFlags(args []string) (nativeInstallOptions, error) {
 	fs.StringVar(&o.admin.name, "admin-name", "", "administrator full name")
 	fs.BoolVar(&o.backupJob, "backup-job", true, "install the daily 03:30 Windows Task Scheduler backup job")
 	fs.BoolVar(&o.assumeYes, "y", false, "non-interactive: use flags and SPARTASK_ADMIN_PASSWORD")
+	fs.BoolVar(&o.customerDB, "customer-db", false, "also run the built-in customer database (PostgreSQL on 127.0.0.1:54330) and give the first company its database")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -348,6 +352,11 @@ func runNativeInstall(ctx context.Context, s stack, args []string) error {
 	if err := checkNativeBasePorts(o.mode); err != nil {
 		return err
 	}
+	if o.customerDB {
+		if err := checkNativeCustomerDBPort(); err != nil {
+			return err
+		}
+	}
 	if o.mode == nativeModeLocal && o.activation == "" {
 		if err := checkPortFree(fmt.Sprintf("127.0.0.1:%d", o.port)); err != nil {
 			return fmt.Errorf("selected SparTask port %d is in use (choose another port): %w", o.port, err)
@@ -376,6 +385,7 @@ func runNativeInstall(ctx context.Context, s stack, args []string) error {
 		companyID:     o.companyID,
 		admin:         o.admin,
 		backupCron:    o.backupJob,
+		customerDB:    o.customerDB,
 	})
 	if err := saveNativeState(ctx, s, state); err != nil {
 		return err
@@ -839,6 +849,14 @@ func checkNativeBasePorts(mode string) error {
 	return nil
 }
 
+// checkNativeCustomerDBPort checks the built-in customer database's port before it is chosen.
+func checkNativeCustomerDBPort() error {
+	if err := checkPortFree(fmt.Sprintf("127.0.0.1:%d", defaultNativeCustomerPGPort)); err != nil {
+		return fmt.Errorf("built-in customer database port conflict: %w", err)
+	}
+	return nil
+}
+
 func buildNativeEnv(p nativePaths, o nativeInstallOptions) (*envFile, error) {
 	env, err := readEnvFile(p.templateEnv())
 	if err != nil {
@@ -900,6 +918,11 @@ func buildNativeEnv(p nativePaths, o nativeInstallOptions) (*envFile, error) {
 			env.Set("SPARTASK_SITES", o.domain)
 			env.Set("SPARTASK_WEB_BASE_URL", "https://"+o.domain)
 			env.Set("SPARTASK_EGRESS_ALLOW_PRIVATE", "true")
+		}
+	}
+	if o.customerDB {
+		if err := enableNativeCustomerDBEnv(env); err != nil {
+			return nil, err
 		}
 	}
 	if _, err := syncEnv(".env", env, rules, nil, true); err != nil {
@@ -1026,8 +1049,7 @@ func completeNativeCompany(ctx context.Context, s stack, p nativePaths, pr *prom
 			return err
 		}
 	}
-	cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), "company", "create",
-		"-id", c.ID, "-name", c.Name, "-admin-email", c.AdminEmail, "-admin-name", c.AdminName)
+	cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), companyCreateArgs(c, state.CustomerDB)...)
 	cmd.Dir = p.dataDir
 	cmd.Env = appEnv
 	cmd.Stdin = strings.NewReader(password + "\n")

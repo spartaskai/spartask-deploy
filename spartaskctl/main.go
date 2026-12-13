@@ -81,7 +81,7 @@ Commands:
   license renew                  renew the license with the license service now (the scheduler
                                  renews it 30 days before it expires)
   native install [-mode server|local] [-activation CODE] [-license-server URL]
-          [-admin-email E] [-admin-name N] [-tls acme|files|internal] [-port 8080] [-y]
+          [-admin-email E] [-admin-name N] [-tls acme|files|internal] [-port 8080] [-customer-db] [-y]
                                  Windows: install SparTask natively as a Windows service (no Hyper-V,
                                  no Docker). Supports Windows Server (domain + HTTPS 80/443) and
                                  personal PC (localhost + custom port)
