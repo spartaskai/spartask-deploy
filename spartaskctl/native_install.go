@@ -1001,7 +1001,7 @@ func applyNativeActivation(env *envFile, a pendingActivation, answer activationA
 
 func completeNativeCompany(ctx context.Context, s stack, p nativePaths, pr *prompter, env *envFile, state *installState, password string) error {
 	c := state.Company
-	appEnv := nativeAppEnv(p, env)
+	appEnv := nativeAppEnvFor(p, env, nativeProcAdmin)
 	if !c.LicenseInstalled {
 		cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), "license", "install", "-f", "-")
 		cmd.Dir = p.dataDir
@@ -1042,16 +1042,21 @@ func completeNativeCompany(ctx context.Context, s stack, p nativePaths, pr *prom
 
 // ensureNativePostgresCluster runs initdb once when PG_VERSION is missing. It is called by the
 // Windows service supervisor under LocalSystem (never affected by Windows admin token stripping).
-func ensureNativePostgresCluster(ctx context.Context, p nativePaths, env *envFile) error {
-	pgVersionFile := filepath.Join(p.pgDataDir(), "PG_VERSION")
+// Every connection must authenticate (scram-sha-256); the server listens on 127.0.0.1 only
+// (startNativePostgres).
+func ensureNativePostgresCluster(ctx context.Context, p nativePaths, pg nativePGSpec) error {
+	pgVersionFile := filepath.Join(pg.dataDir, "PG_VERSION")
 	if fileExists(pgVersionFile) {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(p.pgDataDir()), 0o700); err != nil {
+	if pg.password == "" {
+		return fmt.Errorf("initialize %s: the superuser password is empty", pg.label)
+	}
+	if err := os.MkdirAll(filepath.Dir(pg.dataDir), 0o700); err != nil {
 		return err
 	}
-	pwFile := filepath.Join(p.dataDir, "data", ".pg-init-pw.tmp")
-	if err := os.WriteFile(pwFile, []byte(env.Get("DB_PASSWORD")+"\n"), 0o600); err != nil {
+	pwFile := filepath.Join(p.dataDir, "data", pg.pwFile)
+	if err := os.WriteFile(pwFile, []byte(pg.password+"\n"), 0o600); err != nil {
 		return fmt.Errorf("write temporary postgres password file: %w", err)
 	}
 	defer func() {
@@ -1060,10 +1065,9 @@ func ensureNativePostgresCluster(ctx context.Context, p nativePaths, env *envFil
 		}
 	}()
 
-	dbUser := envOr(env, "DB_USER", "spartask")
 	initCmd := exec.CommandContext(ctx, p.pgBin("initdb"),
-		"-D", p.pgDataDir(),
-		"-U", dbUser,
+		"-D", pg.dataDir,
+		"-U", pg.user,
 		"-E", "UTF8",
 		"--locale=C",
 		"-A", "scram-sha-256",
@@ -1071,28 +1075,28 @@ func ensureNativePostgresCluster(ctx context.Context, p nativePaths, env *envFil
 	)
 	configureChildProcess(initCmd)
 	if out, err := initCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("initdb failed: %w: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("initdb (%s) failed: %w: %s", pg.label, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
-// ensureNativePostgresDatabase verifies the application database exists on the already-running
+// ensureNativePostgresDatabase verifies the server's own database exists on the already-running
 // PostgreSQL instance and creates it if missing.
-func ensureNativePostgresDatabase(ctx context.Context, p nativePaths, env *envFile) error {
-	dbUser := envOr(env, "DB_USER", "spartask")
-	dbName := envOr(env, "DB_NAME", "spartask")
+func ensureNativePostgresDatabase(ctx context.Context, p nativePaths, pg nativePGSpec) error {
+	dbUser := pg.user
+	dbName := pg.database
 	if dbName == "postgres" {
 		return nil
 	}
 	checkSQL := fmt.Sprintf("SELECT 1 FROM pg_database WHERE datname = '%s';", strings.ReplaceAll(dbName, `'`, `''`))
 	checkCmd := exec.CommandContext(ctx, p.pgBin("psql"),
 		"-h", "127.0.0.1",
-		"-p", strconv.Itoa(nativePGPort(env)),
+		"-p", strconv.Itoa(pg.port),
 		"-U", dbUser,
 		"-d", "postgres",
 		"-tAc", checkSQL,
 	)
-	checkCmd.Env = append(os.Environ(), "PGPASSWORD="+env.Get("DB_PASSWORD"))
+	checkCmd.Env = append(os.Environ(), "PGPASSWORD="+pg.password)
 	configureChildProcess(checkCmd)
 	out, err := checkCmd.CombinedOutput()
 	if err != nil {
@@ -1105,13 +1109,13 @@ func ensureNativePostgresDatabase(ctx context.Context, p nativePaths, env *envFi
 	createSQL := fmt.Sprintf(`CREATE DATABASE "%s" OWNER "%s";`, strings.ReplaceAll(dbName, `"`, `""`), strings.ReplaceAll(dbUser, `"`, `""`))
 	psql := exec.CommandContext(ctx, p.pgBin("psql"),
 		"-h", "127.0.0.1",
-		"-p", strconv.Itoa(nativePGPort(env)),
+		"-p", strconv.Itoa(pg.port),
 		"-U", dbUser,
 		"-d", "postgres",
 		"-v", "ON_ERROR_STOP=1",
 		"-c", createSQL,
 	)
-	psql.Env = append(os.Environ(), "PGPASSWORD="+env.Get("DB_PASSWORD"))
+	psql.Env = append(os.Environ(), "PGPASSWORD="+pg.password)
 	configureChildProcess(psql)
 	if out, err := psql.CombinedOutput(); err != nil {
 		return fmt.Errorf("create database %s: %w: %s", dbName, err, strings.TrimSpace(string(out)))

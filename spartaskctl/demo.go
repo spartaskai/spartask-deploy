@@ -64,7 +64,7 @@ func runDemo(ctx context.Context, s stack, args []string) error {
 		}
 		cmd := exec.CommandContext(ctx, p.appBin("spartask-admin"), "demo", action, "-f", "-")
 		cmd.Dir = p.dataDir
-		cmd.Env = nativeAppEnv(p, env)
+		cmd.Env = nativeAppEnvFor(p, env, nativeProcAdmin)
 		cmd.Stdin = bytes.NewReader(resolved)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		configureChildProcess(cmd)
