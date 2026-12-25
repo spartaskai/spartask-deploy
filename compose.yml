@@ -107,6 +107,8 @@ services:
   api:
     <<: *app
     command: ["/app/bin/api"]
+    # Open requests (15s) and the invitation e-mail being sent are finished before it stops.
+    stop_grace_period: 30s
     environment:
       <<: *app-environment
     healthcheck:
