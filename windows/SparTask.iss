@@ -45,9 +45,13 @@ RestartIfNeededByRun=no
 UninstallDisplayName=SparTask {#AppVersion}
 UninstallDisplayIcon={app}\spartask.ico
 
+; The license page shows the free on-prem license agreement; Next stays disabled until it is
+; accepted. license\*.txt are plain-text copies of https://accounts.spartask.ai/yasal/on-prem-lisans
+; (the English file adds an English notice above the binding Turkish text): replace both when the
+; agreement's version changes, so the installer shows the version the license service accepts.
 [Languages]
-Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
-Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"; LicenseFile: "license\on-prem-lisans-tr.txt"
+Name: "english"; MessagesFile: "compiler:Default.isl"; LicenseFile: "license\on-prem-lisans-en.txt"
 
 [CustomMessages]
 ; Turkish
