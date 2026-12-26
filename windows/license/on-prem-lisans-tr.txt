@@ -1,0 +1,146 @@
+﻿SparTask Ücretsiz On-Prem Lisans Sözleşmesi
+Sürüm: 2026-12-26 · Yürürlük: 26 Aralık 2026
+Güncel metin: https://accounts.spartask.ai/yasal/on-prem-lisans
+
+ÖNEMLİ: Bu sözleşme yalnızca ticari veya mesleki kullanım içindir; ücretsiz bir lisanstır ve Yazılım "olduğu gibi" sunulur. SparTask destek vermez ve kanunun izin verdiği en geniş ölçüde hiçbir sorumluluk kabul etmez (m. 8 ve 9). İzole sunucu temini, kurulum, işletim, güvenlik, yedekleme ve verilerin korunması tamamen Lisans Alan'ın sorumluluğundadır. Kabul etmiyorsanız Yazılımı indirmeyin, kurmayın ve çalıştırmayın.
+
+1. Taraflar ve kabul
+
+1.1. Bu sözleşme Mustafa Kozan ("SparTask"; Hürriyet Mah. 497 Sk. No: 23 İç Kapı No: 3, Buca / İzmir; Şirinyer V.D. 5820523510) ile Yazılımı kendi sunucusuna kuran işletme ("Lisans Alan") arasındadır.
+
+1.2. Yazılım yalnızca işletmelerin ve meslek sahiplerinin ticari veya mesleki faaliyetleri için sunulur; bireysel tüketici kullanımına açık değildir. Yazılımı indiren, kuran veya onaylayan kişi, Lisans Alan adına yetkili olduğunu ve tüketici sıfatıyla hareket etmediğini beyan eder.
+
+1.3. Sözleşme; Yazılımın veya kurulum aracının indirilmesi, sunucuya kurulması, çalıştırılması ya da indirme, kurulum veya aktivasyon adımlarında onay kutusunun işaretlenmesi anlarından hangisi önce gerçekleşirse o anda kurulur. Yazılımın aktive edilmeden veya lisanssız sınırlarla çalıştırılması da bu sözleşmenin kabulü anlamına gelir. SparTask; kayıt ve aktivasyon adımlarında kabulün tarihini, saatini, IP adresini, kurulum kimliğini ve sözleşme sürümünü kaydeder.
+
+2. Tanımlar
+  • Yazılım: SparTask'ın kendi sunucuya kurulmak üzere sunduğu konteyner imajları, kurulum araçları, belgeler, güncellemeler ve yamalar.
+  • Kurulum: Yazılımın tek bir kurulum kimliğiyle aktive edilmiş çalışan örneği.
+  • Lisans Belgesi: SparTask'ın elektronik olarak imzaladığı; kurulum kimliğini, firma sayısını, eşzamanlı iş ve en kısa zamanlama gibi teknik sınırları ile geçerlilik süresini içeren belge.
+  • Pazaryeri Ürünü: SparTask pazaryerinde SparTask'ın veya üçüncü kişilerin sunduğu executor, modül ve süreç paketleri.
+
+3. Lisans
+
+3.1. SparTask, Lisans Alan'a Yazılımı kurmak ve kullanmak için ücretsiz, münhasır olmayan, devredilemez, alt lisans verilemez ve geri alınabilir bir kullanım hakkı tanır.
+
+3.2. Lisans tek kurulum, tek firma ve Lisans Belgesinde yazılı teknik sınırlar (eşzamanlı iş ve en kısa zamanlama aralığı dahil) içindir. Grup şirketleri için firma sayısı veya teknik sınırların kaldırılması yalnızca SparTask'ın yazılı onayı ya da ücretli On-Prem Business lisansı ile mümkündür.
+
+3.3. Yazılım yalnızca Lisans Alan'ın kendi iç işleri için kullanılabilir. Lisans Alan kurulum ve bakım için bir hizmet sağlayıcıdan yararlanabilir; onun bu sözleşmeye uymasından Lisans Alan sorumludur.
+
+3.4. Açıkça verilmeyen tüm haklar SparTask'tadır. Yazılımdaki açık kaynak bileşenler kendi lisanslarına tabidir.
+
+4. Yasaklar
+
+Lisans Alan ve onun adına hareket edenler şunları yapamaz:
+  1. Yazılımı üçüncü kişilere hizmet olarak sunmak (barındırma, yönetilen hizmet, SaaS ve benzerleri).
+  2. Yazılımı satmak, kiralamak, dağıtmak veya alt lisans vermek.
+  3. Yazılımdan yararlanarak rakip bir ürün veya hizmet geliştirmek.
+  4. Marka ve lisans bildirimlerini kaldırmak veya Yazılımı kendi markasıyla sunmak (white-label).
+  5. Kanunun emredici olarak izin verdiği haller saklı kalmak kaydıyla, Yazılımı tersine mühendislikle incelemek veya kaynak kodunu elde etmeye çalışmak.
+  6. Lisans ve aktivasyon kontrollerini atlatmak; Lisans Belgesini değiştirmek, çoğaltmak veya başka bir kuruluma taşımak.
+  7. Pazaryeri Ürünlerinin şifresini çözmek, içeriğini çıkarmak veya lisansız kullanmak.
+  8. Yazılımı hukuka aykırı bir amaçla kullanmak.
+
+Yedekleme ve kurulum için gereken teknik kopyalar bu maddenin dışındadır.
+
+5. Aktivasyon, süre ve yenileme
+
+5.1. Yazılım, SparTask hesabıyla alınan bir Lisans Belgesiyle aktive edilir. Aktivasyon, SparTask'ın sunduğu yöntemlerle yapılır.
+
+5.2. Lisans Belgesi 12 ay geçerlidir. İnternete erişimi olan kurulumlarda süresi dolmadan kendiliğinden yenilenir. SparTask, Lisans Belgesini yenileyip yenilememe konusunda serbesttir. SparTask, Lisans Belgesini yenilememe kararını gerekçe göstermek zorunda değildir; yenilenmeme nedeniyle Lisans Alan herhangi bir tazminat talep edemez.
+
+5.3. Aktivasyon ve yenilemede SparTask'a yalnızca kurulum kimliği, firma unvanı, iletişim e-postası, yazılım sürümü, firma sayısı ve IP adresi gönderilir. Kurulumdaki iş verileri ve kullanıcı bilgileri gönderilmez.
+
+5.4. Lisans Belgesi kurulumda yerel olarak doğrulanır; Yazılım sürekli bir bağlantıya ihtiyaç duymaz.
+
+5.5. Lisans Belgesinin süresi dolarsa mevcut süreçler durdurulmaz. Ancak yeni firma ekleme ve Pazaryeri Ürünü kurma gibi işlevler kapanabilir; Lisans Belgesindeki teknik sınırlar yürürlükte kalır (lisansın kaldırılması veya geçersiz hale gelmesi halinde daha sıkı lisanssız sınırlar uygulanır).
+
+6. Destek ve güncellemeler
+
+6.1. SparTask destek, bakım, kurulum yardımı, hizmet seviyesi (SLA) veya yanıt süresi taahhüt etmez.
+
+6.2. SparTask güncelleme ve güvenlik duyurusu yayımlayabilir. Bunlar iyi niyetle yapılır ve yükümlülük doğurmaz. Güncellemeleri izlemek ve uygulamak Lisans Alan'ın sorumluluğundadır.
+
+6.3. SparTask, Yazılımın özelliklerini değiştirebilir ve yeni sürümler için farklı lisans koşulları belirleyebilir. Ücretsiz lisans programını en az 90 gün önce bildirerek sona erdirebilir; yürürlükteki Lisans Belgeleri sürelerinin sonuna kadar geçerli kalır.
+
+6.4. SparTask'ın bir güvenlik açığını bildirmesi veya gidermesi, sonraki açıklar bakımından yükümlülük doğurmaz. Güncel olmayan sürümlerin kullanılmasından doğan zararlardan SparTask sorumlu değildir.
+
+7. Lisans Alan'ın sorumlulukları
+
+Lisans Alan şunlardan tek başına sorumludur:
+  • Yazılımı adanmış (temiz) veya izole bir sunucu ya da sanal makinede çalıştırmak; aynı ortamda bulunan diğer yazılım, veritabanı, servis ve verilerin korunması
+  • Sunucu, işletim sistemi, ağ, alan adı ve sertifikaların temini ve güvenliği; erişim bilgileri ve anahtarların korunması
+  • Düzenli yedek almak, yedekleri sunucu dışında saklamak ve geri yüklemeyi test etmek
+  • Güncellemeleri ve güvenlik yamalarını zamanında uygulamak
+  • Bağladığı veritabanı, e-posta sunucusu, yapay zekâ sağlayıcısı ve diğer hizmetler
+  • Kullanıcılarının yaptığı tüm işlemler
+  • Yazılımı kendi ihtiyacına uygunluğu yönünden üretimde kullanmadan önce test etmek ve faaliyetlerinin mevzuata uygunluğu
+
+8. Garanti reddi
+
+8.1. YAZILIM "OLDUĞU GİBİ" VE "MEVCUT HALİYLE" SUNULUR. SparTask; ticari elverişlilik, belirli bir amaca uygunluk, hatasız, kesintisiz veya güvenli çalışma, verilerin bütünlüğü, üçüncü kişi yazılımlarıyla uyumluluk ve hataların giderilmesi konularında açık veya zımni hiçbir garanti vermez.
+
+8.2. Yapay zekâ adımlarının çıktıları hatalı olabilir. Önemli kararlardan önce bir kişi tarafından kontrol edilmelidir.
+
+8.3. Kanunen kaldırılamayan garanti ve ayıp hükümleri saklıdır.
+
+9. Sorumluluğun sınırlandırılması ve tazmin
+
+9.1. SparTask; kastı veya ağır kusuru dışında, Yazılımın kurulması, kullanılması veya kullanılamamasından doğan hiçbir zarardan sorumlu değildir. Kâr, gelir, iş, itibar ve veri kaybı, iş kesintisi, güvenlik ihlalleri ile diğer dolaylı ve sonuç niteliğindeki zararlar bu kapsamdadır.
+
+9.2. SparTask'ın herhangi bir sebeple doğacak toplam sorumluluğu 1.000 TL ile sınırlıdır.
+
+9.3. SparTask; Lisans Alan'ın veya kullanıcılarının işlemlerinden, Yazılımın başka uygulama veya veritabanlarıyla aynı sunucuda çalıştırılmasından, erişim bilgilerinin korunmamasından, yedek alınmamasından, güncellemelerin uygulanmamasından, Lisans Alan'ın bağladığı üçüncü taraf hizmetlerinden (yapay zekâ sağlayıcıları, e-posta, veritabanı ve benzeri), Pazaryeri Ürünlerinden ve yapay zekâ çıktılarının denetlenmeden kullanılmasından doğan zararlardan sorumlu değildir.
+
+9.4. Zararın doğmasında veya artmasında Lisans Alan'ın kusuru varsa SparTask'ın sorumluluğu bu oranda azalır. Lisans Alan zararı azaltmak için makul önlemleri almakla yükümlüdür.
+
+9.5. Kast ve ağır kusur dahil, kanunen sınırlanamayan sorumluluklar saklıdır.
+
+9.6. Lisans Alan; Yazılımı bu sözleşmeye veya mevzuata aykırı kullanması, kurulumundaki veriler, kullanıcıları ve bağladığı hizmetler nedeniyle SparTask'a yöneltilen tüm taleplerde SparTask'ı tazmin eder. Makul avukatlık giderleri buna dahildir.
+
+9.7. Bu lisans karşılıksız verilmiştir. Taraflar, SparTask'ın sorumluluğunun belirlenmesinde lisansın karşılıksız olduğunun gözetileceğini kabul eder.
+
+10. Fikri mülkiyet
+
+10.1. Yazılım, SparTask markası ve belgeler üzerindeki tüm haklar Mustafa Kozan'a aittir (5846 sayılı FSEK).
+
+10.2. Lisans Alan'ın kendi oluşturduğu süreç tasarımları ve verileri kendisine aittir. Pazaryerinden edinilen paketler ve onlarda yapılan değişiklikler bu kapsamda değildir; Pazaryeri Koşulları'na tabidir.
+
+10.3. Lisans Alan'ın ilettiği öneri ve geri bildirimler, bedelsiz ve yükümlülük doğmadan kullanılabilir.
+
+11. Kişisel veriler
+
+11.1. Kurulumda işlenen tüm kişisel veriler için veri sorumlusu Lisans Alan'dır. SparTask bu verilere erişmez ve bu veriler bakımından veri işleyen değildir.
+
+11.2. 5.3. maddedeki aktivasyon verileri için veri sorumlusu SparTask'tır; bu veriler Aydınlatma Metni'ne göre işlenir.
+
+11.3. Lisans Alan, SparTask'a kurulumuna geçici erişim verirse bu erişim ayrıca yazılı olarak (e-posta dahil) kararlaştırılır ve o erişim bakımından Veri İşleme Sözleşmesi uygulanır. Her türlü erişim veya müdahale öncesinde sunucunun ve verilerin doğrulanmış tam yedeğini almış olmak Lisans Alan'ın ön koşulu ve sorumluluğudur; yedek alınmadan verilen erişimlerde doğabilecek veri veya sistem kayıplarından SparTask sorumlu tutulamaz.
+
+12. Pazaryeri
+
+Pazaryeri Ürünleri bu lisansın kapsamında değildir; Pazaryeri Kullanım ve Satın Alma Koşulları'na tabidir. Üçüncü kişi ürünlerinin desteği ve sorumluluğu yayıncılarındadır. Bu kuruluma bağlanan lisanslar SparTask'ın bulut hizmetinde (spartask.ai) kullanılamaz.
+
+13. Süre ve sona erme
+
+13.1. Sözleşme kabul ile yürürlüğe girer ve Lisans Belgesi geçerli olduğu sürece yürürlükte kalır. Lisans Belgesi yenilendikçe sözleşme de yenilenmiş sayılır.
+
+13.2. Lisans Alan, Yazılımı kaldırarak sözleşmeyi dilediği zaman sona erdirebilir.
+
+13.3. 4. maddenin ihlalinde lisans bildirime gerek olmadan kendiliğinden sona erer. Diğer ihlaller 15 gün içinde giderilmezse SparTask sözleşmeyi feshedebilir.
+
+13.4. SparTask, ihlal şüphesi olduğunda Lisans Alan'dan kurulum ve firma sayısını gösteren bilgiyi yazılı olarak isteyebilir. Lisans Alan bu talebi 15 gün içinde yanıtlar.
+
+13.5. Sona ermede Lisans Alan Yazılımı kullanmayı bırakır. Veriler kendi sunucusunda olduğundan, dışa aktarma Lisans Alan'ın sorumluluğundadır. 4, 8, 9, 10 ve 14. maddeler sona ermeden sonra da geçerlidir.
+
+14. Genel hükümler
+
+14.1. Değişiklik: SparTask bu sözleşmeyi değiştirebilir. Lisans Alan aleyhine önemli değişiklikler, yürürlüğe girmeden en az 30 gün önce iletişim e-postasına bildirilir. Lisans Alan değişikliği kabul etmezse yürürlük tarihine kadar Yazılımı kaldırarak sözleşmeyi herhangi bir bedel ödemeden sona erdirebilir. Bu süre içinde sona erdirmezse değişiklik yürürlük tarihinde kabul edilmiş sayılır. Mevzuat veya resmî makam kararı gereği yapılan değişiklikler ile Lisans Alan lehine olan değişiklikler yayımlandığı tarihte yürürlüğe girer.
+
+14.2. Mücbir sebep: Tarafların kontrolü dışındaki olaylar süresince yerine getirilemeyen yükümlülüklerden taraflar sorumlu tutulamaz.
+
+14.3. Devir: Lisans Alan haklarını SparTask'ın yazılı onayı olmadan devredemez. SparTask, işletmesini devretmesi veya şirkete dönüştürmesi halinde sözleşmeyi devredebilir. Lisans Alan, SparTask'ın bu sözleşmeyi tüm hak ve borçlarıyla birlikte, işletmesini devrettiği veya dönüştürdüğü kişiye ya da kuracağı şirkete devretmesine şimdiden onay verir. Devir, Lisans Alan'a e-postayla bildirildiği tarihte hüküm doğurur.
+
+14.4. Hukuk, yetki, delil: Türk hukuku uygulanır. Lisans Alan tacir veya kamu tüzel kişisi ise uyuşmazlıklarda İzmir Mahkemeleri ve İcra Daireleri münhasıran yetkilidir. Diğer hallerde kanunun emredici yetki kuralları uygulanır. SparTask'ın sistemlerinde tutulan kabul, aktivasyon ve lisans kayıtları, bu sözleşmeden doğan uyuşmazlıklarda HMK m. 193 uyarınca delil teşkil eder. Lisans Alan'ın bu kayıtların aksini ispat etme hakkı saklıdır.
+
+14.5. Bildirim: Bildirimler Lisans Alan'ın iletişim e-postasına ve info@spartask.ai adresine e-postayla yapılır.
+
+14.6. Bütünlük: Geçersiz sayılan bir hüküm diğerlerini etkilemez. Bu sözleşme konusuyla ilgili anlaşmanın tamamıdır.
