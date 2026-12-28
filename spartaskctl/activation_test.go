@@ -14,7 +14,7 @@ func TestCompanyIDFromName(t *testing.T) {
 		"Acme Yazılım A.Ş.":       "acme-yazilim-a-s",
 		"  ÇAĞDAŞ  İnşaat  ":      "cagdas-insaat",
 		"Öz-Ünlü Gıda (2026)":     "oz-unlu-gida-2026",
-		"***":                     "",
+		"***":                     "company",
 		strings.Repeat("a", 50):   strings.Repeat("a", 43),
 		strings.Repeat("ab ", 20): strings.TrimRight(strings.Repeat("ab-", 15)[:43], "-"),
 	} {

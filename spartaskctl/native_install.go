@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/mail"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -416,6 +415,23 @@ func continueNativeInstall(ctx context.Context, s stack, p nativePaths, o native
 		}
 	}
 	pr := newPrompter(o.assumeYes)
+	changed, err := state.correctCompany(pr, env, o.companyID, o.admin)
+	if err != nil {
+		return err
+	}
+	if changed {
+		// .env first: the state decides whether .env still has to change.
+		if err := saveNativeEnv(ctx, s.path(".env"), env); err != nil {
+			return err
+		}
+		if err := saveNativeState(ctx, s, state); err != nil {
+			return err
+		}
+		// A service started by the stopped run still has the old settings; it is started below.
+		if err := winServiceStop(ctx); err != nil {
+			return err
+		}
+	}
 	password := os.Getenv(adminPasswordVariable)
 	return completeNativeInstall(ctx, s, p, pr, env, state, password)
 }
@@ -788,16 +804,10 @@ func validateOrAskNativeOptions(pr *prompter, o *nativeInstallOptions) error {
 		if err != nil {
 			return err
 		}
-		if o.admin.email, err = pr.ask("Administrator e-mail", o.admin.email, true); err != nil {
+		if err := checkCompanyID(o.companyID); err != nil {
 			return err
 		}
-		if addr, err := mail.ParseAddress(o.admin.email); err != nil || addr.Address != o.admin.email {
-			return fmt.Errorf("invalid administrator e-mail %q", o.admin.email)
-		}
-		if o.admin.name, err = pr.ask("Administrator full name", o.admin.name, true); err != nil {
-			return err
-		}
-		if o.admin.password, err = askAdminPassword(pr); err != nil {
+		if err := askAdministrator(pr, "Administrator e-mail", &o.admin); err != nil {
 			return err
 		}
 	} else if o.mode == nativeModeServer {
@@ -993,8 +1003,8 @@ func applyNativeActivation(env *envFile, a pendingActivation, answer activationA
 	if id == "" {
 		id = companyIDFromName(answer.OrganizationName)
 	}
-	if !companyIDPattern.MatchString(id) {
-		return nil, fmt.Errorf("cannot derive a company address id from %q; pass -company-id", answer.OrganizationName)
+	if err := checkCompanyID(id); err != nil {
+		return nil, err
 	}
 	if answer.License == "" || answer.OrganizationName == "" {
 		return nil, errors.New("activation answer is incomplete")

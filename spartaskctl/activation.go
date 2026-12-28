@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/mail"
 	"net/url"
 	"os"
 	"regexp"
@@ -58,6 +57,9 @@ func askActivation(p *prompter, o *installOptions) error {
 	if o.marketplace {
 		return errors.New("-activation installs a customer's SparTask; the marketplace runs only on the platform server")
 	}
+	if err := checkCompanyID(o.companyID); err != nil {
+		return err
+	}
 	var err error
 	if o.licenseServer, err = p.ask("License service address (shown with the activation code)", o.licenseServer, true); err != nil {
 		return err
@@ -65,16 +67,7 @@ func askActivation(p *prompter, o *installOptions) error {
 	if o.licenseServer, err = licenseServerURL(o.licenseServer); err != nil {
 		return err
 	}
-	if o.admin.email, err = p.ask("Administrator e-mail (sign-in; also the certificate contact)", o.admin.email, true); err != nil {
-		return err
-	}
-	if addr, err := mail.ParseAddress(o.admin.email); err != nil || addr.Address != o.admin.email {
-		return fmt.Errorf("invalid administrator e-mail %q", o.admin.email)
-	}
-	if o.admin.name, err = p.ask("Administrator full name", o.admin.name, true); err != nil {
-		return err
-	}
-	if o.admin.password, err = askAdminPassword(p); err != nil {
+	if err := askAdministrator(p, "Administrator e-mail (sign-in; also the certificate contact)", &o.admin); err != nil {
 		return err
 	}
 	if o.tls, err = askActivationTLS(p, o.tls); err != nil {
@@ -198,8 +191,8 @@ func applyActivation(env *envFile, a pendingActivation, answer activationAnswer)
 	if id == "" {
 		id = companyIDFromName(answer.OrganizationName)
 	}
-	if !companyIDPattern.MatchString(id) {
-		return nil, fmt.Errorf("cannot make a company address id from %q: pass -company-id (lower-case letters, digits and '-', at most 43)", answer.OrganizationName)
+	if err := checkCompanyID(id); err != nil {
+		return nil, err
 	}
 	if answer.License == "" || answer.OrganizationName == "" {
 		return nil, errors.New("the activation answer is incomplete")
@@ -254,7 +247,7 @@ var turkishLetters = strings.NewReplacer("ç", "c", "ğ", "g", "ı", "i", "İ", 
 	"Ç", "c", "Ğ", "g", "Ö", "o", "Ş", "s", "Ü", "u")
 
 // companyIDFromName makes a company address id from its name: "Acme Yazılım A.Ş." becomes
-// "acme-yazilim-a-s". An empty result means the name has no usable letters.
+// "acme-yazilim-a-s". A name SparTask reserves gets another id (freeCompanyID).
 func companyIDFromName(name string) string {
 	lower := strings.ToLower(turkishLetters.Replace(name))
 	var b strings.Builder
@@ -269,10 +262,10 @@ func companyIDFromName(name string) string {
 		}
 	}
 	id := strings.TrimRight(b.String(), "-")
-	if len(id) > 43 {
-		id = strings.TrimRight(id[:43], "-")
+	if len(id) > maxCompanyID {
+		id = strings.TrimRight(id[:maxCompanyID], "-")
 	}
-	return id
+	return freeCompanyID(id)
 }
 
 // installLicense installs the company's license in the running stack.

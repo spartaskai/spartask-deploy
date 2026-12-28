@@ -57,6 +57,28 @@ func (p *prompter) ask(label, def string, required bool) (string, error) {
 	}
 }
 
+// askChecked is ask for a required value that check accepts: a refused answer is asked again with
+// the reason, and with assumeYes it is an error.
+func (p *prompter) askChecked(label, def string, check func(string) error) (string, error) {
+	for {
+		answer, err := p.ask(label, def, true)
+		if err != nil {
+			return "", err
+		}
+		reason := check(answer)
+		if reason == nil {
+			return answer, nil
+		}
+		if p.assumeYes {
+			return "", reason
+		}
+		fmt.Fprintln(p.out, " ", reason)
+		if answer == def {
+			def = "" // the refused default is not offered again
+		}
+	}
+}
+
 // askSecret reads without echo when stdin is a terminal; an empty answer skips.
 func (p *prompter) askSecret(label string) (string, error) {
 	if p.assumeYes {
