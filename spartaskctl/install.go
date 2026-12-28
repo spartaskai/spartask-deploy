@@ -179,6 +179,19 @@ func continueInstall(ctx context.Context, s stack, o installOptions, probes pref
 		return err
 	}
 	p := newPrompter(o.assumeYes)
+	changed, err := state.correctCompany(p, env, o.companyID, o.admin)
+	if err != nil {
+		return err
+	}
+	if changed {
+		// .env first: the state decides whether .env still has to change.
+		if err := env.Save(s.path(".env")); err != nil {
+			return err
+		}
+		if err := state.save(s); err != nil {
+			return err
+		}
+	}
 	if err := registryLogin(ctx, s, p, o); err != nil {
 		return err
 	}
