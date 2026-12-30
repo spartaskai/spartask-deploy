@@ -178,6 +178,7 @@ english.MenuUninstall=Uninstall SparTask
 Source: "{#StageDir}\spartaskctl.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "assets\spartask.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\bin\*"; DestDir: "{app}\bin"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\tinyasr\models\*"; DestDir: "{app}\tinyasr\models"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "{#StageDir}\deps\*"; DestDir: "{app}\deps"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\templates\*"; DestDir: "{app}\templates"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
