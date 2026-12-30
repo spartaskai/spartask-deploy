@@ -25,6 +25,7 @@ param(
 
   [string]$OutDir = "",
   [string]$CacheDir = "",
+  [string]$TinyAsrModelsDir = "",
 
   # Pinned runtime dependency versions (update intentionally when upgrading deps).
   [string]$PostgresVersion = "16.8-1",
@@ -130,6 +131,27 @@ foreach ($b in $requiredBins) {
 $optionalProctest = Join-Path $BinDir 'proctest.exe'
 if (Test-Path $optionalProctest) {
   Copy-Item $optionalProctest (Join-Path $StageDir 'bin\proctest.exe')
+}
+
+# 1b. Stage self-hosted TinyASR on-device speech models ({app}\tinyasr\models)
+if (-not $TinyAsrModelsDir) {
+  $binModels = Join-Path $BinDir 'tinyasr\models'
+  if (Test-Path $binModels) {
+    $TinyAsrModelsDir = $binModels
+  }
+}
+if ($TinyAsrModelsDir) {
+  $requiredModels = @('tr-az.tzf.gz', 'en-ru-uk.tzf.gz', 'fr-de.tzf.gz')
+  $dstModelsDir = Join-Path $StageDir 'tinyasr\models'
+  New-Item -ItemType Directory -Force -Path $dstModelsDir | Out-Null
+  foreach ($m in $requiredModels) {
+    $srcModel = Join-Path $TinyAsrModelsDir $m
+    if (-not (Test-Path $srcModel)) {
+      throw "Missing required TinyASR model pack: $srcModel"
+    }
+    Copy-Item $srcModel (Join-Path $dstModelsDir $m)
+  }
+  Write-Host "Staged TinyASR speech models from $TinyAsrModelsDir"
 }
 
 # 2. Build spartaskctl.exe
